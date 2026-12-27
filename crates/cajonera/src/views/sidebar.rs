@@ -517,7 +517,11 @@ pub fn sidebar(s: &AppState, m: &SidebarView, appearance: theme::Appearance) -> 
             } else {
                 metrics::SIDEBAR_PADDING
             })
-            .gap(5.0)
+            .gap(if density == SidebarDensity::Compact {
+                6.0
+            } else {
+                metrics::SIDEBAR_PADDING
+            })
             .center_y()
             .radius(theme::RADIUS_SM)
             .hover_group()
@@ -540,8 +544,10 @@ pub fn sidebar(s: &AppState, m: &SidebarView, appearance: theme::Appearance) -> 
         } else {
             new_btn = new_btn
                 .child(
-                    super::glyph(&icons::PLUS, 11.0, p.text_muted.ink())
-                        .group_color(p.text_primary.ink()),
+                    row().size(16.0, 16.0).center().child(
+                        super::glyph(&icons::PLUS, 11.0, p.text_muted.ink())
+                            .group_color(p.text_primary.ink()),
+                    ),
                 )
                 .child(
                     txt(
@@ -710,7 +716,11 @@ fn section(
         } else {
             metrics::SIDEBAR_PADDING
         })
-        .gap(5.0)
+        .gap(if density == SidebarDensity::Compact {
+            6.0
+        } else {
+            metrics::SIDEBAR_PADDING
+        })
         .center_y()
         .radius(theme::RADIUS_SM)
         .focusable(true)
@@ -766,6 +776,8 @@ fn section(
     } else {
         if let Some(icon) = sidebar_sections::resolve_icon(sec.icon.as_deref()) {
             header = header.child(super::glyph(icon, 16.0, icon_color.ink()));
+        } else {
+            header = header.child(el().w(16.0).h(16.0));
         }
         header = header
             .child(txt(
@@ -854,12 +866,14 @@ fn section(
                     || payload
                         .downcast_ref::<crate::files_drag::FileDrag>()
                         .is_some_and(|d| {
-                            d.sources
-                                .iter()
-                                .any(|p| st.entry_kind(p).is_some_and(|k| k.is_dir()))
+                            d.sources.iter().any(|p| {
+                                st.entry_kind(p).is_some_and(|k| k.is_dir())
+                                    || (st.entry_kind(p).is_none() && p.is_dir())
+                            })
                         })
             })
-            .on_payload_hover(
+            .on_payload_hover({
+                let payload_target_id = payload_target_id.clone();
                 move |st: &mut AppState, hover: &rune::PayloadHover, tx: &mut Tx| {
                     if hover.left() {
                         if st
@@ -901,25 +915,39 @@ fn section(
                             None,
                             drag.sources
                                 .iter()
-                                .filter(|p| st.entry_kind(p).is_some_and(|k| k.is_dir()))
+                                .filter(|p| {
+                                    st.entry_kind(p).is_some_and(|k| k.is_dir())
+                                        || (st.entry_kind(p).is_none() && p.is_dir())
+                                })
                                 .cloned()
                                 .collect(),
                         )
                     } else {
                         return;
                     };
-                    let Some(point) = hover.point() else { return };
+                    if paths.is_empty() {
+                        return;
+                    }
+                    if st.shell.sidebar.drop_hover_section.as_deref()
+                        != Some(payload_target_id.as_str())
+                    {
+                        st.shell.sidebar.drop_hover_section = Some(payload_target_id.clone());
+                    }
+                    let y = hover.point().map(|p| p.y).unwrap_or(
+                        crate::views::metrics::SECTION_HEADER
+                            + crate::views::metrics::SIDEBAR_ROW * 0.5,
+                    );
                     if sidebar_sections::update_folder_preview(
                         st,
                         &payload_target_id,
                         source_view,
                         paths,
-                        point.y,
+                        y,
                     ) {
                         tx.animated();
                     }
-                },
-            )
+                }
+            })
             .on_payload_drop(
                 move |st: &mut AppState,
                       payload: &rune::DragPayload,
@@ -932,6 +960,37 @@ fn section(
                         sidebar_sections::persist_section_order_preview(st);
                         tx.animated();
                         return;
+                    }
+                    let target_raw = sidebar_sections::raw_id(&payload_target_id)
+                        .unwrap_or_default()
+                        .to_owned();
+                    if let Some(drag) =
+                        payload.downcast_ref::<sidebar_sections::SectionFolderDrag>()
+                    {
+                        if st.shell.sidebar.pinned_drag_preview.is_none() {
+                            sidebar_sections::add_folders(
+                                st,
+                                &target_raw,
+                                std::slice::from_ref(&drag.path),
+                            );
+                            st.shell.sidebar.drop_hover_section = None;
+                            tx.animated();
+                            return;
+                        }
+                    } else if let Some(drag) = payload.downcast_ref::<crate::files_drag::FileDrag>()
+                    {
+                        let paths: Vec<PathBuf> = drag
+                            .sources
+                            .iter()
+                            .filter(|p| st.entry_kind(p).is_some_and(|k| k.is_dir()) || p.is_dir())
+                            .cloned()
+                            .collect();
+                        if !paths.is_empty() && st.shell.sidebar.pinned_drag_preview.is_none() {
+                            sidebar_sections::add_folders(st, &target_raw, &paths);
+                            st.shell.sidebar.drop_hover_section = None;
+                            tx.animated();
+                            return;
+                        }
                     }
                     sidebar_sections::persist_folder_preview(st);
                     tx.animated();
@@ -1006,7 +1065,7 @@ fn section(
                 row()
                     .key(format!("sidebar/section/{}/empty", sec.id))
                     .h(row_h)
-                    .px(metrics::SIDEBAR_PADDING)
+                    .px(metrics::SIDEBAR_PADDING + 12.0)
                     .center_y()
                     .radius(theme::RADIUS_MD)
                     .child(txt(t(empty_key), TYPE_CAPTION, p.text_muted.ink())),
@@ -1070,7 +1129,7 @@ fn row_view(
         .px(if icons_only {
             0.0
         } else {
-            metrics::SIDEBAR_PADDING
+            metrics::SIDEBAR_PADDING + 12.0
         })
         .gap(if icons_only {
             0.0
@@ -1156,15 +1215,15 @@ fn row_view(
 
     if icons_only {
         line = line.center();
-    } else {
-        line = line.child(el().w(2.0).h(16.0).radius(1.0).fill(if active {
-            p.accent.ink()
-        } else {
-            rune::Color {
-                a: 0.0,
-                ..p.surface.ink()
-            }
-        }));
+    } else if active {
+        let top = ((row_h - 16.0) / 2.0).max(0.0);
+        line = line.child(
+            el().pin(Some(12.0), Some(top), None, None)
+                .w(2.0)
+                .h(16.0)
+                .radius(1.0)
+                .fill(p.accent.ink()),
+        );
     }
     line = if let Some(RowIcon(pixels)) = &r.custom_icon {
         line.child(
@@ -1305,7 +1364,18 @@ fn row_view(
             .on_payload_hover({
                 let target = path.clone();
                 move |s: &mut AppState, hover: &rune::PayloadHover, tx: &mut Tx| {
-                    crate::files_drag::hover(s, &target, "", None, false, hover.over(), tx);
+                    let is_file_drop = hover
+                        .downcast_ref::<crate::files_drag::FileDrag>()
+                        .is_some_and(|d| {
+                            !d.sources
+                                .iter()
+                                .any(|p| s.entry_kind(p).is_some_and(|k| k.is_dir()))
+                        });
+                    if is_file_drop {
+                        crate::files_drag::hover(s, &target, "", None, false, hover.over(), tx);
+                    } else if hover.left() {
+                        crate::files_drag::hover(s, &target, "", None, false, false, tx);
+                    }
                 }
             })
             .on_payload_drop({
@@ -1314,10 +1384,18 @@ fn row_view(
                       payload: &rune::DragPayload,
                       _: rune::PointerEvent,
                       tx: &mut Tx| {
-                    if let Some(drag) = payload.downcast_ref::<crate::files_drag::FileDrag>() {
-                        let mods = tx.mods();
-                        crate::files_drag::drop_on_target(s, drag, &target, mods.ctrl || mods.cmd);
+                    let Some(drag) = payload.downcast_ref::<crate::files_drag::FileDrag>() else {
+                        return;
+                    };
+                    if drag
+                        .sources
+                        .iter()
+                        .any(|p| s.entry_kind(p).is_some_and(|k| k.is_dir()))
+                    {
+                        return;
                     }
+                    let mods = tx.mods();
+                    crate::files_drag::drop_on_target(s, drag, &target, mods.ctrl || mods.cmd);
                 }
             })
             .on_payload_drag_end(|s: &mut AppState, _outcome, tx: &mut Tx| {
