@@ -1366,6 +1366,19 @@ pub fn layouts_popover(s: &AppState, appearance: theme::Appearance) -> El {
     panel
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OverflowAction {
+    View(ViewMode),
+    GroupByKind,
+    Split,
+    Layouts,
+    Preview,
+    History,
+    Settings,
+    Shortcuts,
+    Hidden,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1430,17 +1443,4 @@ mod tests {
             .join()
             .expect("test thread panicked");
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum OverflowAction {
-    View(ViewMode),
-    GroupByKind,
-    Split,
-    Layouts,
-    Preview,
-    History,
-    Settings,
-    Shortcuts,
-    Hidden,
 }
