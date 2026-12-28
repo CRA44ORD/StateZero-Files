@@ -439,3 +439,7 @@ mod imp {
 /// Network and drive metadata from Win32, isolated from the safe core.
 #[cfg(windows)]
 pub mod volumes;
+
+/// Native Windows SMB connections, Credential Manager, and WNet discovery.
+#[cfg(windows)]
+pub mod network;
