@@ -210,6 +210,10 @@ pub enum MenuCmd {
     RemoveRecent,
     /// Restore the trash item at index `arg` from the current trash listing.
     TrashRestore,
+    /// Reveal the trash item at index `arg` in Finder (macOS).
+    TrashReveal,
+    /// Open the system Trash in Finder (macOS).
+    TrashOpenFinder,
     /// Ask to permanently delete the trash item at index `arg`.
     TrashDelete,
     /// Ask to permanently empty the trash.
@@ -823,7 +827,6 @@ pub(crate) mod properties;
 pub(crate) mod sidebar_properties;
 pub(crate) mod sidebar_sections;
 pub(crate) mod tags;
-#[cfg(any(windows, target_os = "linux"))]
 pub mod trash;
 pub(crate) mod undo;
 
@@ -1249,6 +1252,33 @@ mod tests {
             .expect("preferences window");
             let _ = rt.frame(0.0);
             assert_eq!(rt.state.active_theme_custom().opacity, 100);
+        });
+    }
+
+    #[test]
+    fn hidden_files_shortcut_respects_search_focus() {
+        on_big_stack(|| {
+            // Toggling hidden files rebuilds the shell from the workspace.
+            let (state, _, _) = state_with_files();
+            let mut rt = runtime_with(state);
+            let hidden = rt.state.show_hidden;
+            #[cfg(target_os = "macos")]
+            let chord = (
+                Key::Command('.'),
+                rune::Mods {
+                    shift: true,
+                    ..rune::Mods::CMD
+                },
+            );
+            #[cfg(not(target_os = "macos"))]
+            let chord = (Key::Command('h'), rune::Mods::CMD);
+            press(&mut rt, chord.0.clone(), chord.1);
+            assert_eq!(rt.state.show_hidden, !hidden);
+            press(&mut rt, Key::Command('f'), rune::Mods::CMD);
+            assert_eq!(rt.presented_focus_key(), Some("toolbar/search"));
+            press(&mut rt, chord.0, chord.1);
+            assert_eq!(rt.state.show_hidden, !hidden);
+            assert_eq!(rt.presented_focus_key(), Some("toolbar/search"));
         });
     }
 

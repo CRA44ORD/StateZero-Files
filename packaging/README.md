@@ -6,6 +6,60 @@ published from tags matching the workspace version (0.7.2 is the current release
 still in development). The product target remains Arch Linux + KDE Plasma +
 Wayland.
 
+## Experimental macOS bundles
+
+Run on a Mac with Xcode command line tools and the pinned Rust toolchain.
+Run the window test on the target architecture. The package uses the repository product icon.
+
+```sh
+cargo build --locked -p cajonera --bin cajonera --features smoke
+bash packaging/macos/build.sh target/debug/cajonera
+bash packaging/macos/smoke.sh "packaging/out/Cajonera-0.7.0-macos-$(uname -m).zip"
+```
+
+An independent Intel job also builds the Apple Silicon ZIP when ARM runners
+are busy. To reproduce it on an Intel Mac, run the following commands.
+
+```sh
+rustup target add aarch64-apple-darwin
+cargo build --locked -p cajonera --bin cajonera --features smoke --target aarch64-apple-darwin
+bash packaging/macos/build.sh target/aarch64-apple-darwin/debug/cajonera
+```
+
+The cross-build job extracts the ZIP and verifies the ARM64 executable and
+bundle signature. Window and keyboard validation still require Apple Silicon.
+
+The smoke test extracts a fresh copy, verifies the ad-hoc signature, renders
+the demo file list and waits up to 60 seconds for the first window frame.
+It needs a graphical session. CI retains each test ZIP for three days.
+The bundles have no Developer ID signature or notarization. Gatekeeper can
+block downloaded copies. They are for testing and have no update feed.
+
+To install a built `.app` or `.zip` into `~/Applications` on macOS:
+
+```sh
+bash packaging/macos/install.sh --app "packaging/out/Cajonera-0.7.1-macos-$(uname -m).zip"
+```
+
+The bundle declares `public.folder` (`LSHandlerRank=Alternate`) in `Info.plist`.
+`packaging/macos/install.sh` asks interactively (default: No) whether to set
+Cajonera as the user's default file manager (`NSFileViewer` + `public.folder`
+in LaunchServices), or accepts `--default-file-manager` /
+`--no-default-file-manager`. It saves a backup under
+`~/Library/Application Support/cajonera/default-file-manager-backup.json` and
+reverts cleanly to Finder with:
+
+```sh
+bash packaging/macos/install.sh --restore-default-file-manager
+```
+
+Before distributing a build, check Finder reveal, Trash, Terminal, user
+permission prompts and a removable drive interactively with disposable data.
+The managed updater requires a stable, notarized bundle in `~/Applications`,
+an HTTPS feed, a public update key, `RUNE_UPDATE_MAC_BUNDLE=Cajonera.app`
+and a Developer ID team in `RUNE_UPDATE_MAC_TEAM` at compile time. Test
+upgrade and rollback with two signed versions before enabling a feed.
+
 ## Artifacts
 
 | Artifact | Platform and channel | Updates |

@@ -449,8 +449,12 @@ pub fn sidebar(s: &AppState, m: &SidebarView, appearance: theme::Appearance) -> 
                     }),
                 )
             }
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             "trash" if m.show_trash => {
+                #[cfg(target_os = "macos")]
+                let active = false;
+                #[cfg(not(target_os = "macos"))]
+                let active = s.trash.open;
                 let trash = SidebarRowView {
                     id: "trash".into(),
                     label: t("nav.sidebar.trash"),
@@ -461,7 +465,7 @@ pub fn sidebar(s: &AppState, m: &SidebarView, appearance: theme::Appearance) -> 
                     row_view(
                         s,
                         &trash,
-                        s.trash.open,
+                        active,
                         appearance,
                         "trash",
                         density,
@@ -1191,7 +1195,6 @@ fn row_view(
         p.text_secondary
     };
     let is_clean = r.glyph == SidebarGlyph::Clean;
-    #[cfg(any(windows, target_os = "linux"))]
     let trash = r.glyph == SidebarGlyph::Trash;
     let disabled = r.disabled;
     let id = r.id.clone();
@@ -1236,7 +1239,6 @@ fn row_view(
                 super::shell::clean::open(s);
                 return;
             }
-            #[cfg(any(windows, target_os = "linux"))]
             if trash {
                 super::shell::trash::open(s);
                 return;
@@ -1255,7 +1257,6 @@ fn row_view(
                     .unwrap_or(&id);
                 super::shell::bookmarks::exit(s);
                 super::shell::tags::exit(s);
-                #[cfg(any(windows, target_os = "linux"))]
                 super::shell::trash::exit(s);
                 s.navigate(raw.to_owned());
                 return;
@@ -1265,7 +1266,6 @@ fn row_view(
             {
                 super::shell::bookmarks::exit(s);
                 super::shell::tags::exit(s);
-                #[cfg(any(windows, target_os = "linux"))]
                 super::shell::trash::exit(s);
                 super::shell::kdeconnect::activate_sidebar_row(s, device_id);
                 return;
@@ -1273,7 +1273,6 @@ fn row_view(
             if !disabled {
                 super::shell::bookmarks::exit(s);
                 super::shell::tags::exit(s);
-                #[cfg(any(windows, target_os = "linux"))]
                 super::shell::trash::exit(s);
                 s.navigate(id.clone());
             }

@@ -182,12 +182,121 @@ impl OpsWorker {
 /// may ask the user to pick an application, and that wait must not hold the operations
 /// queue. The thread is detached, so closing Cajonera does not wait for it either.
 pub(crate) fn open_with_default(shared: &Arc<Shared>, path: PathBuf) {
+    launch(shared, path, crate::desktop::open_path)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn finder(shared: &Arc<Shared>, reveal: Option<PathBuf>) {
+    if let Some(path) = reveal {
+        launch(shared, path, |path| {
+            if !path.is_absolute() {
+                return Err(std::io::ErrorKind::InvalidInput.into());
+            }
+            run_finder(
+                std::process::Command::new("/usr/bin/open")
+                    .arg("-R")
+                    .arg(path),
+            )
+        });
+    } else {
+        launch(shared, "Trash".into(), |_| {
+            let home = crate::platform::home_dir();
+            open_mac_trash(home.as_deref(), run_finder)
+        });
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn open_full_disk_access_settings(shared: &Arc<Shared>) {
+    const URL: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles";
+    launch(shared, "System Settings".into(), |_| {
+        run_finder(std::process::Command::new("/usr/bin/open").arg(URL))
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn run_finder(command: &mut std::process::Command) -> std::io::Result<()> {
+    let output = command.output()?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let reason = String::from_utf8_lossy(&output.stderr);
+    Err(std::io::Error::other(format!(
+        "Finder ({}): {}",
+        output.status,
+        reason.trim()
+    )))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn open_mac_trash(
+    home: Option<&std::path::Path>,
+    mut run: impl FnMut(&mut std::process::Command) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::process::Command;
+    // Launch Services does not always have a handler for trash://.
+    if let Some(home) = home.filter(|p| p.is_absolute())
+        && run(Command::new("/usr/bin/open")
+            .args(["-b", "com.apple.finder"])
+            .arg(home.join(".Trash")))
+        .is_ok()
+    {
+        return Ok(());
+    }
+    // Ask Finder for its logical Trash even if the user's folder is absent.
+    // The script is constant. No user path is interpreted as AppleScript.
+    run(Command::new("/usr/bin/osascript").args([
+        "-e",
+        r#"tell application "Finder" to open trash"#,
+        "-e",
+        r#"tell application "Finder" to activate"#,
+    ]))
+}
+
+#[test]
+fn mac_trash_uses_a_single_path_argument_and_only_falls_back_on_failure() {
+    use std::{ffi::OsStr, io, path::Path};
+    let home = Path::new(if cfg!(windows) {
+        "C:/Users/Test Name"
+    } else {
+        "/Users/Test Name"
+    });
+    let mut calls = 0;
+    open_mac_trash(Some(home), |cmd| {
+        calls += 1;
+        assert_eq!(cmd.get_program(), OsStr::new("/usr/bin/open"));
+        assert_eq!(cmd.get_args().last(), Some(home.join(".Trash").as_os_str()));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(calls, 1);
+    let mut programs = Vec::new();
+    let error = open_mac_trash(Some(home), |cmd| {
+        programs.push(cmd.get_program().to_owned());
+        Err(io::Error::other("denied"))
+    })
+    .unwrap_err();
+    assert_eq!(
+        programs,
+        [
+            OsStr::new("/usr/bin/open"),
+            OsStr::new("/usr/bin/osascript")
+        ]
+    );
+    assert_eq!(error.to_string(), "denied");
+}
+
+fn launch(
+    shared: &Arc<Shared>,
+    path: PathBuf,
+    open: impl FnOnce(&std::path::Path) -> std::io::Result<()> + Send + 'static,
+) {
     let worker_shared = Arc::clone(shared);
     let name = path.display().to_string();
     let spawned = std::thread::Builder::new()
         .name("cajonera-open".to_owned())
         .spawn(move || {
-            if let Err(error) = crate::desktop::open_path(&path) {
+            if let Err(error) = open(&path) {
                 open_failed(&worker_shared, &path.display().to_string(), &error);
             }
         });

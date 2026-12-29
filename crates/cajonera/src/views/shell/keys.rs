@@ -999,26 +999,28 @@ pub(super) fn run_menu_cmd_on(
                 super::bookmarks::delete_collection(s, name);
             }
         }
-        MenuCmd::TrashRestore =>
-        {
-            #[cfg(any(windows, target_os = "linux"))]
+        MenuCmd::TrashRestore => {
             if let Some(index) = arg.and_then(|v| v.parse::<usize>().ok()) {
                 super::trash::restore(s, index);
             }
         }
-        MenuCmd::TrashDelete =>
-        {
-            #[cfg(any(windows, target_os = "linux"))]
+        MenuCmd::TrashReveal => {
+            if let Some(index) = arg.and_then(|v| v.parse::<usize>().ok()) {
+                super::trash::reveal(s, index);
+            }
+        }
+        MenuCmd::TrashOpenFinder => {
+            super::trash::open_in_finder(s);
+        }
+        MenuCmd::TrashDelete => {
             if let Some(index) = arg.and_then(|v| v.parse::<usize>().ok()) {
                 super::trash::request_delete(s, index);
             }
         }
         MenuCmd::TrashEmpty => {
-            #[cfg(any(windows, target_os = "linux"))]
             super::trash::request_empty(s);
         }
         MenuCmd::TrashReload => {
-            #[cfg(any(windows, target_os = "linux"))]
             super::trash::reload(s);
         }
         MenuCmd::ToggleTag => {
@@ -1063,7 +1065,6 @@ pub(super) fn run_menu_cmd_on(
             }
         }
         MenuCmd::SortBy(by) => {
-            #[cfg(any(windows, target_os = "linux"))]
             if s.trash.open {
                 super::trash::set_sort_by(s, by);
                 return;
@@ -1079,7 +1080,6 @@ pub(super) fn run_menu_cmd_on(
             }
         }
         MenuCmd::SortReverse(reverse) => {
-            #[cfg(any(windows, target_os = "linux"))]
             if s.trash.open {
                 super::trash::set_sort_reverse(s, reverse);
                 return;
@@ -1408,6 +1408,19 @@ pub(super) fn open_terminal_at(s: &mut AppState, target: Option<&Path>) {
         } else {
             target_path
         };
+        #[cfg(target_os = "macos")]
+        if configured.is_none() && terminal_env.is_none() {
+            use crate::state::TerminalOutcome;
+            return match std::process::Command::new("/usr/bin/open")
+                .args(["-b", "com.apple.Terminal"])
+                .arg(&dir)
+                .status()
+            {
+                Ok(status) if status.success() => TerminalOutcome::Launched,
+                Ok(status) => TerminalOutcome::Failed(status.to_string()),
+                Err(error) => TerminalOutcome::Failed(error.to_string()),
+            };
+        }
         let Some(terminal) = cajonera_core::terminal::detect(
             configured.as_deref(),
             terminal_env.as_deref(),
@@ -1585,6 +1598,37 @@ pub(crate) fn layout_chord(state: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> 
 pub(super) fn shortcut(state: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if shortcut_blocked(state) {
         return false;
+    }
+    #[cfg(target_os = "macos")]
+    if ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt && ops_allowed(state, tx) {
+        match (&ev.key, ev.mods.shift) {
+            (Key::Backspace, false) => {
+                state.trash_selection();
+                return true;
+            }
+            (Key::Command('.' | '>'), true) => {
+                state.toggle_show_hidden();
+                return true;
+            }
+            (Key::Up, false) => {
+                state.up();
+                return true;
+            }
+            (Key::Down | Key::Command('o'), false) => {
+                run_menu_cmd(state, MenuCmd::Open, tx);
+                return true;
+            }
+            (Key::Command('i'), false) => {
+                run_menu_cmd(state, MenuCmd::Properties, tx);
+                return true;
+            }
+            (Key::Command('r'), false) => {
+                if let Some(path) = cursor_path(state) {
+                    return state.send(cajonera_core::Command::Finder { reveal: Some(path) });
+                }
+            }
+            _ => {}
+        }
     }
     // Before the Alt+arrow history bindings, which ignore Shift.
     if layout_chord(state, ev, tx) || undo::shortcut(state, ev, tx) {
@@ -1766,6 +1810,7 @@ pub(super) fn shortcut(state: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool
             paste_files(state, tx);
             true
         }
+        #[cfg(not(target_os = "macos"))]
         Key::Command('h') if mods.cmd && !mods.shift && ops_allowed(state, tx) => {
             state.toggle_show_hidden();
             true
@@ -1809,7 +1854,6 @@ pub(super) fn shortcut(state: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool
             open_terminal(state);
             true
         }
-        #[cfg(any(windows, target_os = "linux"))]
         Key::Delete if mods.cmd && mods.shift && ops_allowed(state, tx) => {
             trash::open(state);
             true
@@ -1879,7 +1923,6 @@ pub(super) fn dismiss_transients(state: &mut AppState, tx: &mut Tx) -> bool {
     if state.bookmarks.dismiss_dialog() {
         return true;
     }
-    #[cfg(any(windows, target_os = "linux"))]
     if trash::dismiss(state) {
         return true;
     }

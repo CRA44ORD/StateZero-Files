@@ -22,6 +22,7 @@ pub struct Trash {
     items: Vec<Entry>,
     job: Option<Reply<Result<Vec<Entry>, String>>>,
     error: Option<String>,
+    permission_denied: bool,
     mutating: bool,
 }
 
@@ -36,6 +37,7 @@ impl Default for Trash {
             items: Vec::new(),
             job: None,
             error: None,
+            permission_denied: false,
             mutating: false,
         }
     }
@@ -97,6 +99,31 @@ pub(super) fn selected_index(s: &AppState) -> Option<usize> {
 
 pub(super) fn restore(s: &mut AppState, index: usize) {
     start(s, Action::Restore(index));
+}
+
+pub(super) fn reveal(s: &mut AppState, index: usize) {
+    #[cfg(target_os = "macos")]
+    if let Some(entry) = s.trash.items.get(index) {
+        s.send(cajonera_core::Command::Finder {
+            reveal: Some(std::path::PathBuf::from(&entry.item.id)),
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (s, index);
+}
+
+pub(super) fn open_in_finder(s: &mut AppState) {
+    #[cfg(target_os = "macos")]
+    s.send(cajonera_core::Command::Finder { reveal: None });
+    #[cfg(not(target_os = "macos"))]
+    let _ = s;
+}
+
+fn open_full_disk_access_settings(s: &mut AppState) {
+    #[cfg(target_os = "macos")]
+    s.send(cajonera_core::Command::OpenFullDiskAccessSettings);
+    #[cfg(not(target_os = "macos"))]
+    let _ = s;
 }
 
 pub(super) fn request_delete(s: &mut AppState, index: usize) {
@@ -175,6 +202,7 @@ fn start(s: &mut AppState, action: Action) {
     trash.selected = None;
     trash.confirm = None;
     trash.error = None;
+    trash.permission_denied = false;
     trash.mutating = !matches!(action, Action::List);
     match rune::task::spawn_reply("native-trash", s.wake.clone(), move || {
         match action {
@@ -217,12 +245,20 @@ pub fn poll(s: &mut AppState) -> bool {
             }
         }
         Err(error) => {
+            let is_perm_denied = error == bin::PERMISSION_DENIED;
             let error = if error == bin::CHANGED {
                 t("trash.changed")
+            } else if is_perm_denied {
+                if i18n::current() == i18n::Locale::Es {
+                    "macOS impide leer ~/.Trash sin «Acceso total al disco». Concédelo en Ajustes del Sistema → Privacidad y seguridad → Acceso total al disco, o ábrela en Finder.".to_owned()
+                } else {
+                    "macOS blocks reading ~/.Trash without Full Disk Access. Grant it in System Settings → Privacy & Security → Full Disk Access, or open it in Finder.".to_owned()
+                }
             } else {
                 error
             };
             if s.trash.open {
+                s.trash.permission_denied = is_perm_denied;
                 s.trash.error = Some(error);
             } else {
                 s.push_toast(ToastLevel::Error, error);
@@ -233,22 +269,47 @@ pub fn poll(s: &mut AppState) -> bool {
 }
 
 fn open_item_menu(s: &mut AppState, index: usize, point: (f32, f32), trigger: String) {
-    if index >= s.trash.items.len() {
+    let Some(entry) = s.trash.items.get(index) else {
         return;
-    }
+    };
+    let restorable = bin::can_restore(&entry.item);
     s.trash.selected = Some(index);
     let idx = index.to_string();
-    let items = vec![
-        MenuItemView::new("trash-restore", t("ops.restore"))
-            .action(MenuCmd::TrashRestore)
-            .arg(idx.clone()),
+    let mut items = Vec::new();
+    if restorable {
+        items.push(
+            MenuItemView::new("trash-restore", t("ops.restore"))
+                .action(MenuCmd::TrashRestore)
+                .arg(idx.clone()),
+        );
+    } else if cfg!(target_os = "macos") {
+        let label = if i18n::current() == i18n::Locale::Es {
+            "Mostrar en Finder"
+        } else {
+            "Reveal in Finder"
+        };
+        items.push(
+            MenuItemView::new("trash-reveal", label)
+                .action(MenuCmd::TrashReveal)
+                .arg(idx.clone()),
+        );
+    }
+    items.push(
         MenuItemView::new("trash-delete", t("ops.delete"))
             .action(MenuCmd::TrashDelete)
             .arg(idx),
-        MenuItemView::separator(),
-        MenuItemView::new("trash-empty", t("trash.empty")).action(MenuCmd::TrashEmpty),
-        MenuItemView::new("trash-reload", t("nav.reload")).action(MenuCmd::TrashReload),
-    ];
+    );
+    items.push(MenuItemView::separator());
+    items.push(MenuItemView::new("trash-empty", t("trash.empty")).action(MenuCmd::TrashEmpty));
+    items.push(MenuItemView::new("trash-reload", t("nav.reload")).action(MenuCmd::TrashReload));
+    if cfg!(target_os = "macos") {
+        let label = if i18n::current() == i18n::Locale::Es {
+            "Abrir en Finder"
+        } else {
+            "Open in Finder"
+        };
+        items.push(MenuItemView::new("trash-open-finder", label).action(MenuCmd::TrashOpenFinder));
+    }
     s.shell
         .overlays
         .open_menu(MenuView { title: None, items }, Some(point), Some(trigger));
@@ -259,10 +320,18 @@ fn open_background_menu(s: &mut AppState, point: (f32, f32), trigger: String) {
     let mut empty_item =
         MenuItemView::new("trash-empty", t("trash.empty")).action(MenuCmd::TrashEmpty);
     empty_item.enabled = !empty;
-    let items = vec![
+    let mut items = vec![
         empty_item,
         MenuItemView::new("trash-reload", t("nav.reload")).action(MenuCmd::TrashReload),
     ];
+    if cfg!(target_os = "macos") {
+        let label = if i18n::current() == i18n::Locale::Es {
+            "Abrir en Finder"
+        } else {
+            "Open in Finder"
+        };
+        items.push(MenuItemView::new("trash-open-finder", label).action(MenuCmd::TrashOpenFinder));
+    }
     s.shell
         .overlays
         .open_menu(MenuView { title: None, items }, Some(point), Some(trigger));
@@ -417,6 +486,36 @@ pub(super) fn view(s: &AppState, a: theme::Appearance) -> El {
     }
 
     if let Some(error) = &trash.error {
+        let mut actions = row().gap(8.0).center_y();
+        if cfg!(target_os = "macos") && trash.permission_denied {
+            let label = if i18n::current() == i18n::Locale::Es {
+                "Abrir ajustes de privacidad"
+            } else {
+                "Open Privacy Settings"
+            };
+            actions = actions.child(
+                look.button(label, true)
+                    .on_press(|s: &mut AppState| open_full_disk_access_settings(s))
+                    .key("trash/open-privacy-settings"),
+            );
+        }
+        actions = actions.child(
+            look.button(&t("common.retry"), false)
+                .on_press(|s: &mut AppState| start(s, Action::List))
+                .key("trash/retry"),
+        );
+        if cfg!(target_os = "macos") {
+            let label = if i18n::current() == i18n::Locale::Es {
+                "Abrir en Finder"
+            } else {
+                "Open in Finder"
+            };
+            actions = actions.child(
+                look.button(label, false)
+                    .on_press(|s: &mut AppState| open_in_finder(s))
+                    .key("trash/open-finder"),
+            );
+        }
         return root.child(
             col()
                 .key("trash/error")
@@ -426,11 +525,7 @@ pub(super) fn view(s: &AppState, a: theme::Appearance) -> El {
                 .gap(12.0)
                 .px(32.0)
                 .child(txt(error.clone(), TYPE_BODY, p.danger.ink()).wrap())
-                .child(
-                    look.button(&t("common.retry"), false)
-                        .on_press(|s: &mut AppState| start(s, Action::List))
-                        .key("trash/retry"),
-                ),
+                .child(actions),
         );
     }
 
@@ -522,7 +617,11 @@ pub(super) fn view(s: &AppState, a: theme::Appearance) -> El {
                     return row().h(row_h);
                 };
                 let is_selected = s.trash.selected == Some(i);
-                let origin = entry.item.original_parent.display().to_string();
+                let origin = if entry.item.original_parent.as_os_str().is_empty() {
+                    "–".to_owned()
+                } else {
+                    entry.item.original_parent.display().to_string()
+                };
                 let deleted = format_deleted(entry.item.time_deleted);
                 let size = format_entry_size(entry);
                 let kind = entry_type_label(entry);
