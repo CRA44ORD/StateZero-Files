@@ -416,6 +416,18 @@ class TestCandidateEvidence(unittest.TestCase):
                 ["macos / build (macos-arm64)", "macos / build (macos-x86_64)"],
             )
 
+            def duplicate_arch(path):
+                data = fake_api(path)
+                if "jobs" in data:
+                    data["jobs"][-1]["name"] = data["jobs"][-2]["name"]
+                return data
+
+            with self.assertRaisesRegex(ValueError, "distinct macOS"):
+                rp.verify_candidate_evidence(
+                    "javicordero/cajonera", "42", "abc123", "cajonera",
+                    ["macos-26", "macos-26"], dist, api_fn=duplicate_arch,
+                )
+
     def test_macos_workflow_listed_in_warm_triggers(self):
         self.assertIn(".github/workflows/macos-package.yml", rp.WORKFLOW_FILES)
 

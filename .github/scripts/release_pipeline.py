@@ -552,6 +552,9 @@ def verify_candidate_evidence(
                 f"Expected {expected_count} successful build job(s) for {os_label}, found {len(matches)}"
             )
         names = sorted(str(m.get("name", "")) for m in matches)
+        if os_label.startswith("macos-") and expected_count == 2:
+            if names != ["macos / build (macos-arm64)", "macos / build (macos-x86_64)"]:
+                raise ValueError("Expected distinct macOS arm64 and x86_64 builds")
         matched_os[os_label] = names[0] if expected_count == 1 else names
 
     if not dist_dir.is_dir():

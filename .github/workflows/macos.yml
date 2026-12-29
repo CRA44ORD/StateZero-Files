@@ -70,7 +70,6 @@ jobs:
       contents: read
       actions: read
     uses: ./.github/workflows/macos-package.yml
-    secrets: inherit
 
   cross-arm64:
     if: github.event_name == 'workflow_dispatch' || contains(github.head_ref, 'macos')

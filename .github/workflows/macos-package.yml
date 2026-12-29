@@ -1,5 +1,5 @@
 # Release ZIPs for macOS. Shared by release.yml and the macOS pull request checks, so
-# what a tag publishes has already been built and opened the same way.
+# both paths build and verify the same ZIPs.
 name: macOS packages
 on:
   workflow_call:
@@ -30,8 +30,8 @@ jobs:
             target: aarch64-apple-darwin
             arch: arm64
             native: true
-          # Cross-compile x86_64 on Apple Silicon: >2x faster than Intel runners
-          # and avoids Intel runner deprecation while sharing the same Xcode SDK.
+          # Keep Intel compilation off the slower native runner.
+          # macos.yml retains native Intel smoke and keyboard tests.
           - runner: macos-26
             target: x86_64-apple-darwin
             arch: x86_64
@@ -70,7 +70,7 @@ jobs:
         with:
           shared-key: release-v2-${{ matrix.target }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-targets: ${{ vars.SCCACHE_R2_BUCKET == '' }}
+          cache-targets: true
       - id: cache-state
         name: Classify cache restoration
         run: |
@@ -79,31 +79,8 @@ jobs:
             --cache-hit "${{ steps.rust-cache.outputs.cache-hit }}" \
             --profile release \
             --target "${{ matrix.target }}"
-      - name: Install sccache
-        if: vars.SCCACHE_R2_BUCKET != '' && vars.SCCACHE_R2_ENDPOINT != ''
-        uses: mozilla-actions/sccache-action@v0.0.9
-      - name: Configure sccache (Cloudflare R2)
-        if: vars.SCCACHE_R2_BUCKET != '' && vars.SCCACHE_R2_ENDPOINT != ''
-        env:
-          R2_ACCESS_KEY_ID: ${{ secrets.SCCACHE_R2_ACCESS_KEY_ID }}
-          R2_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_R2_SECRET_ACCESS_KEY }}
-        run: |
-          if [[ -n "$R2_ACCESS_KEY_ID" && -n "$R2_SECRET_ACCESS_KEY" ]]; then
-            {
-              echo "RUSTC_WRAPPER=sccache"
-              echo "SCCACHE_BUCKET=${{ vars.SCCACHE_R2_BUCKET }}"
-              echo "SCCACHE_ENDPOINT=${{ vars.SCCACHE_R2_ENDPOINT }}"
-              echo "SCCACHE_REGION=auto"
-              echo "SCCACHE_S3_KEY_PREFIX=rust-release"
-            } >> "$GITHUB_ENV"
-          else
-            echo "SCCACHE_R2 credentials not set; continuing without sccache"
-          fi
       - name: Test core
         if: matrix.native
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_R2_SECRET_ACCESS_KEY }}
         run: |
           set -euo pipefail
           python3 .github/scripts/release_pipeline.py mark tests start
@@ -111,17 +88,11 @@ jobs:
           python3 .github/scripts/release_pipeline.py mark tests end
       # Without an update feed: only a Developer ID signed bundle can update itself.
       - name: Build release binary
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_R2_SECRET_ACCESS_KEY }}
         run: |
           set -euo pipefail
           python3 .github/scripts/release_pipeline.py mark build start
           cargo build --release --locked -p cajonera
           python3 .github/scripts/release_pipeline.py mark build end
-      - name: Show sccache stats
-        if: env.RUSTC_WRAPPER == 'sccache'
-        run: sccache --show-stats
       - name: Package the app
         run: bash packaging/macos/build.sh "target/$CARGO_BUILD_TARGET/release/cajonera"
       - name: Verify the archive and open its window

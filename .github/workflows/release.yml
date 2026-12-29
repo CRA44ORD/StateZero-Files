@@ -292,7 +292,6 @@ jobs:
     uses: ./.github/workflows/macos-package.yml
     with:
       suffix: ${{ needs.plan.outputs.suffix }}
-    secrets: inherit
 
   publish:
     needs: [plan, build, macos]
