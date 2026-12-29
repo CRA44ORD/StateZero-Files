@@ -251,6 +251,14 @@ pub enum MenuCmd {
     OpenLayout,
     /// Open the saved layout at index `arg` in a new tab.
     OpenLayoutInNewTab,
+    /// Open one of the command bar's own menus.
+    CommandMenu(command_bar::CommandMenu),
+    /// Open the toolbar editor.
+    CustomizeToolbar,
+    /// Remove the action `arg` from the command bar.
+    RemoveToolbarItem,
+    /// Show or hide the name of the action `arg` in the command bar.
+    ToggleToolbarLabel,
 }
 
 /// What a running blocking shell job was asked to do (for its completion handling).
@@ -565,6 +573,10 @@ pub struct OverlayView {
     pub sidebar_properties: Option<SidebarPropertiesDialog>,
     /// Whether Sidebar Properties is open in its own native resizable window.
     pub sidebar_props_window: bool,
+    /// Toolbar editor, if open.
+    pub toolbar_editor: Option<toolbar_editor::ToolbarEditor>,
+    /// Whether the toolbar editor is open in its own window.
+    pub toolbar_editor_window: bool,
     /// Task center sheet, if open.
     pub task_center: bool,
     /// Multi-pane layouts popover, if open.
@@ -832,6 +844,7 @@ impl ShellView {
 }
 
 /// The user's home directory, from the platform environment variable.
+mod actions;
 pub(crate) mod bookmarks;
 pub(crate) mod cascade;
 pub mod clean;
@@ -853,6 +866,7 @@ pub(crate) mod properties;
 pub(crate) mod sidebar_properties;
 pub(crate) mod sidebar_sections;
 pub(crate) mod tags;
+pub(crate) mod toolbar_editor;
 pub mod trash;
 pub(crate) mod undo;
 

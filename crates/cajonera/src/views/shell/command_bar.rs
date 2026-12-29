@@ -1,22 +1,26 @@
-//! The Windows 11-style command bar directly beneath the toolbar:
-//! `+ New ⌄ | Cut Copy Paste Rename Share Trash Properties ••• ⌄`.
+//! The command bar directly beneath the toolbar:
+//! `+ New ⌄ | Cut Copy Paste Rename Share Trash | Sort ⌄ ••• ⌄` unless `[toolbar]` in the
+//! configuration says otherwise. What does not fit goes to the top of the `•••` menu,
+//! which is always there.
 //!
-//! Every action reuses the shell's existing `MenuCmd` dispatch and modal menu
-//! overlay (`open_command_menu`), so keyboard navigation, Escape, outside click
-//! dismissal and focus return behave identically across single and split panes.
+//! Its buttons and menus come from the action catalog (`actions.rs`). Every one reuses
+//! the shell's existing `MenuCmd` dispatch and modal menu overlay, so keyboard
+//! navigation, Escape, outside click dismissal and focus return behave identically
+//! across single and split panes.
 
-use super::keys::{open_command_menu, run_menu_cmd};
+use super::actions::{self, Action, Context, Place};
+use super::keys::{activate_pane, file_view_key, open_command_menu, run_menu_cmd};
 use super::{Ink, MenuCmd, MenuItemView, MenuView, PaneView, glyph, icons, metrics, txt};
 use crate::i18n::t;
 use crate::state::AppState;
 use crate::theme::{self, TYPE_BODY_MEDIUM};
+use crate::views::toolbar::Room;
+use cajonera_core::config::toolbar::TOOLBAR_SEPARATOR;
 use rune::{El, Tx, el, row};
-
-use cajonera_core::{SortBy, SortSpec};
 
 /// Which dropdown menu on the command bar was requested.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum CommandMenu {
+pub enum CommandMenu {
     /// `+ New ⌄`: New Folder, New File.
     New,
     /// `⇅ Sort ⌄`: sort key and direction.
@@ -25,707 +29,466 @@ pub(super) enum CommandMenu {
     More,
 }
 
-/// Snapshot of the active pane's selection and sort state for command bar actions.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct CommandSelection {
-    pub(super) count: u64,
-    pub(super) entries: usize,
-    pub(super) single_file: bool,
-    pub(super) sort: SortSpec,
-    pub(super) calculating_sizes: bool,
-    pub(super) folder_sizes_enabled: bool,
+/// Build the dropdown model for `+ New ⌄`, `⇅ Sort ⌄` or `••• ⌄`. `hidden` are the
+/// buttons that did not fit, which come first in `••• ⌄`.
+fn menu_model(kind: CommandMenu, context: &Context, hidden: &[Button]) -> MenuView {
+    let mut rows: Vec<Option<&'static Action>> = Vec::new();
+    if kind == CommandMenu::More {
+        rows.extend(hidden.iter().map(|button| Some(button.action)));
+        rows.push(None);
+    }
+    // The rest of `••• ⌄` acts on a folder.
+    if kind != CommandMenu::More || context.place == Place::Folder {
+        rows.extend(actions::menu_actions(kind).iter().filter(|row| {
+            row.is_none_or(|action| !hidden.iter().any(|button| button.action.id == action.id))
+        }));
+    }
+    let items = tidy(rows)
+        .into_iter()
+        .map(|action| match action {
+            Some(action) => action.menu_item(context),
+            None => MenuItemView::separator(),
+        })
+        .collect();
+    MenuView { title: None, items }
 }
 
-impl CommandSelection {
-    pub(super) fn of_pane(s: &AppState, pane_id: u32) -> Self {
-        let Some(files) = s.files.get(&cajonera_core::PaneId(pane_id)) else {
-            return Self::default();
-        };
-        let summary = files.summary();
-        let single_file = summary.single.is_some_and(|index| {
-            files
-                .entries()
-                .get(index)
-                .is_some_and(|entry| matches!(entry.kind, cajonera_core::EntryKind::File))
-        });
+/// Drop the separators (`None`) that have nothing to separate.
+fn tidy<T>(rows: Vec<Option<T>>) -> Vec<Option<T>> {
+    let mut kept: Vec<Option<T>> = Vec::with_capacity(rows.len());
+    for row in rows {
+        if row.is_some() || kept.last().is_some_and(Option::is_some) {
+            kept.push(row);
+        }
+    }
+    if kept.last().is_some_and(Option::is_none) {
+        kept.pop();
+    }
+    kept
+}
+
+/// Open one of the bar's menus where the button (or the menu) that asked for it was.
+pub(super) fn open_menu(s: &mut AppState, kind: CommandMenu, tx: &mut Tx) {
+    let Some(pane) = s.shell.active_pane() else {
+        return;
+    };
+    let context = Context::of_pane(s, pane.id);
+    let style = Style::of_pane(s, pane, s.shell.narrow, s.appearance());
+    let menu = menu_model(kind, &context, &Buttons::of_pane(s, &context, style).hidden);
+    let point = s.shell.overlays.menu_point;
+    let trigger = s.shell.overlays.menu_trigger.take().unwrap_or_default();
+    open_command_menu(s, menu, point, trigger, tx);
+}
+
+/// How the buttons of one bar are drawn.
+#[derive(Clone, Copy)]
+struct Style {
+    pane: u32,
+    /// Narrow or split panes: smaller buttons without names.
+    compact: bool,
+    appearance: theme::Appearance,
+}
+
+impl Style {
+    fn of_pane(s: &AppState, pane: &PaneView, narrow: bool, appearance: theme::Appearance) -> Self {
         Self {
-            count: summary.count,
-            entries: files.entries().len(),
-            single_file,
-            sort: files.sort(),
-            calculating_sizes: s.folder_sizes.calculating_all(),
-            folder_sizes_enabled: crate::folder_sizes::mode(s)
-                != cajonera_core::config::FolderSizes::Off
-                && s.search.is_none()
-                && s.pane(cajonera_core::PaneId(pane_id)).is_some_and(|p| {
-                    p.dir.state == cajonera_core::ListingState::Complete
-                        && !matches!(
-                            p.view,
-                            cajonera_core::ViewMode::Grid | cajonera_core::ViewMode::Columns
-                        )
-                }),
+            pane: pane.id,
+            compact: narrow
+                || pane.toolbar.narrow
+                || pane.toolbar.split_active
+                || room(s, pane.id) != Room::Full,
+            appearance,
+        }
+    }
+
+    fn gap(self) -> f32 {
+        if self.compact { 2.0 } else { 6.0 }
+    }
+
+    fn height(self) -> f32 {
+        if self.compact {
+            metrics::TOOLBAR_BUTTON
+        } else {
+            35.0
+        }
+    }
+
+    fn icon(self) -> f32 {
+        if self.compact { 16.0 } else { 18.0 }
+    }
+}
+
+/// One action of the bar.
+#[derive(Clone, Copy)]
+struct Button {
+    /// Its id in the configuration. The Trash replaces some actions with its own.
+    id: &'static str,
+    action: &'static Action,
+    named: bool,
+}
+
+/// The buttons of one bar.
+struct Buttons {
+    /// Left to right; `None` separates groups.
+    shown: Vec<Option<Button>>,
+    /// The ones without room, offered by the More menu.
+    hidden: Vec<Button>,
+    /// Buttons that only this place has, after the More menu.
+    place: Vec<&'static Action>,
+}
+
+impl Buttons {
+    fn of_pane(s: &AppState, context: &Context, style: Style) -> Self {
+        let config = super::toolbar_editor::config(s);
+        let mut all: Vec<Option<Button>> = Vec::new();
+        let has = |all: &[Option<Button>], id: &str| {
+            all.iter().flatten().any(|button| button.action.id == id)
+        };
+        for id in config.items() {
+            if id == TOOLBAR_SEPARATOR {
+                all.push(None);
+            } else if let Some(placed) = actions::placeable(id) {
+                let action = placed.in_place(context.place);
+                if !has(&all, action.id) {
+                    all.push(Some(Button {
+                        id: placed.id,
+                        action,
+                        named: config.shows_label(id) && !style.compact,
+                    }));
+                }
+            }
+        }
+        let mut all = tidy(all);
+        let mut place: Vec<_> = actions::place_actions(context.place)
+            .iter()
+            .copied()
+            .filter(|action| !has(&all, action.id))
+            .collect();
+        // Deleting from the Trash must not depend on what the user keeps in the bar.
+        if context.place == Place::Trash && !has(&all, actions::TRASH_DELETE.id) {
+            place.insert(0, &actions::TRASH_DELETE);
+        }
+
+        // Unknown until the first layout: assume there is room, as there usually is.
+        let Some(room) = s.command_bar_width.get(&style.pane) else {
+            return Self {
+                shown: all,
+                hidden: Vec::new(),
+                place,
+            };
+        };
+        let mut tail = more_width(style);
+        if !place.is_empty() {
+            tail += style.gap() + SEPARATOR_W;
+        }
+        for action in &place {
+            tail += style.gap() + place_width(action, context, style);
+        }
+        let widths: Vec<f32> = all
+            .iter()
+            .map(|item| match item {
+                Some(button) => button_width(button, context, style),
+                None => SEPARATOR_W,
+            })
+            .collect();
+        let rest = all.split_off(fitting(&widths, style.gap(), room - tail));
+        Self {
+            shown: tidy(all),
+            hidden: rest.into_iter().flatten().collect(),
+            place,
         }
     }
 }
 
-/// Build the dropdown model for `+ New ⌄`, `⇅ Sort ⌄` or `••• ⌄`.
-pub(super) fn menu_model(kind: CommandMenu, sel: CommandSelection) -> MenuView {
-    let entry = |key: &str,
-                 label: String,
-                 shortcut: Option<&str>,
-                 enabled: bool,
-                 danger: bool,
-                 action: MenuCmd| {
-        super::keys::menu_entry(key, label, shortcut, enabled, false, danger, action)
+const SEPARATOR_W: f32 = 1.0;
+const CHEVRON_W: f32 = 11.0;
+/// Between the icon, the name and the chevron of one button.
+const INNER_GAP: f32 = 6.0;
+
+/// How many items fit in `room`, each followed by `gap`.
+fn fitting(widths: &[f32], gap: f32, room: f32) -> usize {
+    let mut used = 0.0;
+    widths
+        .iter()
+        .take_while(|width| {
+            used += **width + gap;
+            // Layout rounds to whole pixels.
+            used <= room + 0.5
+        })
+        .count()
+}
+
+fn name_width(name: &str) -> f32 {
+    rune::text::measure(name, &[], TYPE_BODY_MEDIUM.rune(), None).0
+}
+
+fn button_width(button: &Button, context: &Context, style: Style) -> f32 {
+    let menu = button.action.is_menu();
+    if !button.named && !menu {
+        return style.height();
+    }
+    let mut width = style.icon() + 2.0 * side_padding(button.named);
+    if button.named {
+        width += INNER_GAP + name_width(&button.action.name(context));
+    }
+    if menu {
+        width += INNER_GAP + CHEVRON_W;
+    }
+    width
+}
+
+fn side_padding(named: bool) -> f32 {
+    if named { 8.0 } else { 6.0 }
+}
+
+fn more_width(style: Style) -> f32 {
+    style.icon() + 2.0 * side_padding(false) + INNER_GAP + CHEVRON_W
+}
+
+/// Side padding and icon size of a button that belongs to a place.
+fn place_metrics(style: Style) -> (f32, f32) {
+    if style.compact {
+        (8.0, 15.0)
+    } else {
+        (10.0, 16.0)
+    }
+}
+
+fn place_width(action: &Action, context: &Context, style: Style) -> f32 {
+    let (padding, icon) = place_metrics(style);
+    let name = if style.compact {
+        0.0
+    } else {
+        INNER_GAP + name_width(&action.name(context))
     };
-    let check = |key: &str, label: String, checked: bool, action: MenuCmd| {
-        super::keys::menu_entry(key, label, None, true, checked, false, action)
-    };
-    let items = match kind {
-        CommandMenu::New => vec![
-            entry(
-                "new-folder",
-                t("ops.new_folder"),
-                Some("Ctrl+Shift+N"),
-                true,
-                false,
-                MenuCmd::NewFolder,
-            ),
-            entry(
-                "new-file",
-                t("ops.new_file"),
-                Some("Ctrl+Alt+N"),
-                true,
-                false,
-                MenuCmd::NewFile,
-            ),
-        ],
-        CommandMenu::Sort => vec![
-            check(
-                "sort-name",
-                t("view.sort.name"),
-                sel.sort.by == SortBy::Name,
-                MenuCmd::SortBy(SortBy::Name),
-            ),
-            check(
-                "sort-size",
-                t("view.sort.size"),
-                sel.sort.by == SortBy::Size,
-                MenuCmd::SortBy(SortBy::Size),
-            ),
-            check(
-                "sort-type",
-                t("view.sort.type"),
-                sel.sort.by == SortBy::Type,
-                MenuCmd::SortBy(SortBy::Type),
-            ),
-            check(
-                "sort-modified",
-                t("view.sort.modified"),
-                sel.sort.by == SortBy::Modified,
-                MenuCmd::SortBy(SortBy::Modified),
-            ),
-            MenuItemView::separator(),
-            entry(
-                "calculate-folder-sizes",
-                t(if sel.calculating_sizes {
-                    "sizes.cancel_all"
-                } else {
-                    "sizes.calculate_all"
-                }),
-                None,
-                sel.folder_sizes_enabled && sel.entries > 0,
-                false,
-                MenuCmd::ToggleCalculateFolderSizes,
-            ),
-            MenuItemView::separator(),
-            check(
-                "sort-asc",
-                t("view.sort.ascending"),
-                !sel.sort.reverse,
-                MenuCmd::SortReverse(false),
-            ),
-            check(
-                "sort-desc",
-                t("view.sort.descending"),
-                sel.sort.reverse,
-                MenuCmd::SortReverse(true),
-            ),
-        ],
-        CommandMenu::More => vec![
-            entry(
-                "copy-path",
-                t("ops.copy_path"),
-                Some("Ctrl+Shift+C"),
-                sel.count > 0,
-                false,
-                MenuCmd::CopyPath,
-            ),
-            entry(
-                "duplicate",
-                t("ops.duplicate"),
-                Some("Ctrl+D"),
-                sel.count > 0,
-                false,
-                MenuCmd::Duplicate,
-            ),
-            entry(
-                "delete",
-                t("ops.delete"),
-                Some("Shift+Del"),
-                sel.count > 0,
-                true,
-                MenuCmd::Delete,
-            ),
-            MenuItemView::separator(),
-            entry(
-                "open-with",
-                t("ops.open_with"),
-                None,
-                sel.single_file,
-                false,
-                MenuCmd::OpenWith,
-            ),
-            entry(
-                "terminal",
-                t("ops.open_terminal"),
-                Some("F4"),
-                true,
-                false,
-                MenuCmd::OpenTerminal,
-            ),
-            MenuItemView::separator(),
-            entry(
-                "select-all",
-                t("ops.select_all"),
-                Some("Ctrl+A"),
-                sel.entries > 0,
-                false,
-                MenuCmd::SelectAll,
-            ),
-            entry(
-                "deselect-all",
-                t("ops.deselect_all"),
-                Some("Ctrl+Shift+A"),
-                sel.count > 0,
-                false,
-                MenuCmd::DeselectAll,
-            ),
-            MenuItemView::separator(),
-            entry(
-                "properties",
-                t("ops.properties"),
-                Some("Alt+Enter"),
-                true,
-                false,
-                MenuCmd::Properties,
-            ),
-        ],
-    };
+    icon + 2.0 * padding + name
+}
+
+/// Remove the action `id` from the bar, leaving the keyboard on the More button.
+pub(super) fn remove_item(s: &mut AppState, id: &str, tx: &mut Tx) {
+    if super::toolbar_editor::edit(s, |config| config.remove(id)) {
+        tx.animated();
+        let Some(pane) = s.shell.active_pane().map(|pane| pane.id) else {
+            return;
+        };
+        let ring = tx.press_point().is_none();
+        tx.focus_when_shown(format!("{}/more", bar_key(s, pane)), ring);
+    }
+}
+
+/// Show or hide the name of the action `id` in the bar.
+pub(super) fn toggle_label(s: &mut AppState, id: &str) {
+    super::toolbar_editor::edit(s, |config| {
+        let show = !config.shows_label(id);
+        config.set_label(id, show)
+    });
+}
+
+/// Key of the bar of `pane`: a single pane shares its bar with the window.
+fn bar_key(s: &AppState, pane: u32) -> String {
+    if s.shell.panes.len() == 1 {
+        "shell/chrome-top/command-bar".to_owned()
+    } else {
+        format!("pane/{pane}/command-bar")
+    }
+}
+
+/// The right-click menu of the bar, or of the button of the action `id`.
+fn customize_menu(s: &AppState, id: Option<&'static str>) -> MenuView {
+    let mut items = Vec::new();
+    if let Some(id) = id {
+        let named = super::toolbar_editor::config(s).shows_label(id);
+        items.push(
+            MenuItemView::new("toolbar-remove", t("toolbar.remove"))
+                .action(MenuCmd::RemoveToolbarItem)
+                .arg(id),
+        );
+        items.push(MenuItemView {
+            checked: named,
+            ..MenuItemView::new("toolbar-text", t("toolbar.show_text"))
+                .action(MenuCmd::ToggleToolbarLabel)
+                .arg(id)
+        });
+        items.push(MenuItemView::separator());
+    }
+    items.push(
+        MenuItemView::new("toolbar-customize", t("toolbar.customize"))
+            .action(MenuCmd::CustomizeToolbar),
+    );
     MenuView { title: None, items }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn dropdown_button(
-    key: String,
-    label: String,
-    icon: &'static rune::Icon,
-    text_label: Option<String>,
-    enabled: bool,
-    compact: bool,
-    appearance: theme::Appearance,
-    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
-) -> El {
-    let p = appearance.palette();
-    let h = if compact {
-        metrics::TOOLBAR_BUTTON
-    } else {
-        35.0
-    };
-    let icon_px = if compact { 16.0 } else { 18.0 };
-    let (icon_fg, text_fg, chev_fg) = if enabled {
-        (p.text_secondary, p.text_primary, p.text_muted)
-    } else {
-        (p.text_disabled, p.text_disabled, p.text_disabled)
-    };
-    let mut btn = row()
-        .key(key)
-        .h(h)
-        .px(if text_label.is_some() { 8.0 } else { 6.0 })
-        .gap(6.0)
-        .center_y()
-        .radius(theme::RADIUS_MD)
-        .focusable(enabled)
-        .role("button")
-        .label(label.clone())
-        .help(label)
-        .child(glyph(icon, icon_px, icon_fg.ink()));
-    if enabled {
-        btn = btn
-            .cursor(rune::Cursor::Pointer)
-            .hover_fill(p.surface_hover.ink())
-            .press_fill(p.surface_active.ink())
-            .focus_ring(2.0, 1.0, p.focus_ring.ink())
-            .on_press(on_press);
-    } else {
-        btn = btn.cursor(rune::Cursor::Default).disabled(true);
-    }
-    if let Some(text_label) = text_label {
-        btn = btn.child(txt(text_label, TYPE_BODY_MEDIUM, text_fg.ink()));
-    }
-    btn.child(glyph(&icons::CHEVRON_DOWN, 11.0, chev_fg.ink()))
+/// Open [`customize_menu`] on right click, the Menu key or Shift+F10. `trigger` gets the
+/// keyboard back when the menu closes.
+fn customizable(target: El, pane: u32, id: Option<&'static str>, trigger: Option<String>) -> El {
+    target.on_secondary_press(move |s: &mut AppState, press, tx| {
+        activate_pane(s, pane);
+        let menu = customize_menu(s, id);
+        let trigger = trigger.clone().unwrap_or_else(|| file_view_key(s));
+        open_command_menu(s, menu, Some((press.x, press.y)), trigger, tx);
+    })
 }
 
-fn cmd_button(
-    key: &'static str,
-    icon: &'static rune::Icon,
-    label: String,
-    enabled: bool,
-    compact: bool,
-    appearance: theme::Appearance,
-    cmd: MenuCmd,
-) -> El {
-    let p = appearance.palette();
-    let size = if compact {
-        metrics::TOOLBAR_BUTTON
-    } else {
-        35.0
-    };
-    let icon_px = if compact { 16.0 } else { 18.0 };
-    let fg = if enabled {
-        p.text_secondary
-    } else {
-        p.text_disabled
-    };
-    let shortcut = match cmd {
-        MenuCmd::Cut => Some("Ctrl+X"),
-        MenuCmd::Copy => Some("Ctrl+C"),
-        MenuCmd::Paste => Some("Ctrl+V"),
-        MenuCmd::Rename => Some("F2"),
-        MenuCmd::Trash => Some("Del"),
-        _ => None,
-    };
-    let help = shortcut.map_or_else(|| label.clone(), |key| format!("{label}  ·  {key}"));
-    let mut button = row()
-        .key(key)
-        .size(size, size)
-        .center()
+/// The part every button shares: size, states and accessibility.
+fn button(label: String, help: String, enabled: bool, style: Style) -> El {
+    let p = style.appearance.palette();
+    let button = row()
+        .h(style.height())
+        .center_y()
         .radius(theme::RADIUS_MD)
         .focusable(enabled)
         .role("button")
         .label(label)
-        .help(help)
-        .hover_fill(p.surface_hover.ink())
-        .press_fill(p.surface_active.ink())
-        .focus_ring(2.0, 1.0, p.focus_ring.ink())
-        .child(glyph(icon, icon_px, fg.ink()));
+        .help(help);
     if enabled {
-        button = button.cursor(rune::Cursor::Pointer);
+        button
+            .cursor(rune::Cursor::Pointer)
+            .hover_fill(p.surface_hover.ink())
+            .press_fill(p.surface_active.ink())
+            .focus_ring(2.0, 1.0, p.focus_ring.ink())
     } else {
-        button = button.disabled(true);
+        button.cursor(rune::Cursor::Default).disabled(true)
     }
-    button.on_press(move |s: &mut AppState, tx: &mut Tx| {
-        run_menu_cmd(s, cmd, tx);
-    })
 }
 
-/// Render one pane's command bar.
-pub(super) fn view(
-    s: &AppState,
-    pane: &PaneView,
-    appearance: theme::Appearance,
-    narrow: bool,
-    lifted: bool,
-) -> El {
-    let p = appearance.palette();
-    let pane_id = pane.id;
-    let sel = CommandSelection::of_pane(s, pane_id);
-    let in_bookmarks = s.bookmarks.active;
-    let in_trash = s.trash.open;
-    // The home page has no folder either: nothing to create, paste or sort there.
-    let on_home = pane.toolbar.path.home_page;
-    let in_virtual = in_trash || in_bookmarks || on_home;
-    let trash_selected = if in_trash {
-        super::trash::selected_index(s)
-    } else {
-        None
-    };
-    let has_selection = !in_virtual && sel.count > 0;
-    let single = !in_virtual && sel.count == 1;
-    let share_enabled = !in_virtual && cfg!(windows) && sel.count > 0;
-    let share_label = if cfg!(windows) {
-        t("ops.share")
-    } else {
-        t("ops.share_unavailable")
-    };
-    let room = s.pane_room.get(&pane_id).copied().unwrap_or_default();
-    let compact = narrow
-        || pane.toolbar.narrow
-        || pane.toolbar.split_active
-        || room != crate::views::toolbar::Room::Full;
-
-    let bar_prefix = if lifted {
-        "shell/chrome-top/command-bar".to_owned()
-    } else {
-        format!("pane/{pane_id}/command-bar")
-    };
-    let new_key = format!("{bar_prefix}/new");
-    let sort_key = format!("{bar_prefix}/sort");
-    let more_key = format!("{bar_prefix}/more");
-
-    let new_btn = dropdown_button(
-        "new".to_owned(),
-        t("command_bar.new"),
-        &icons::PLUS_CIRCLE,
-        (!compact).then(|| t("command_bar.new")),
-        !in_virtual,
-        compact,
-        appearance,
-        move |_, tx| {
-            let trigger = new_key.clone();
-            tx.read_layout(new_key.clone(), move |s: &mut AppState, rect, tx| {
-                let point = rect.map(|r| (r[0], r[1] + r[3] + 2.0));
-                let sel = CommandSelection::of_pane(s, pane_id);
-                let menu = menu_model(CommandMenu::New, sel);
-                open_command_menu(s, menu, point, trigger, tx);
-            });
-        },
+/// Run `command` for the pane of this bar. Commands that open a menu get it below the
+/// button at `key`.
+fn press(s: &mut AppState, tx: &mut Tx, pane: u32, key: &str, command: MenuCmd) {
+    activate_pane(s, pane);
+    let opens_menu = matches!(
+        command,
+        MenuCmd::CommandMenu(_) | MenuCmd::OpenWith | MenuCmd::SendViaKdeConnect
     );
-
-    let sort_btn = dropdown_button(
-        "sort".to_owned(),
-        t("command_bar.sort"),
-        &icons::SORT,
-        (!compact).then(|| t("command_bar.sort")),
-        !in_bookmarks && !on_home,
-        compact,
-        appearance,
-        move |_, tx| {
-            let trigger = sort_key.clone();
-            tx.read_layout(sort_key.clone(), move |s: &mut AppState, rect, tx| {
-                let point = rect.map(|r| (r[0], r[1] + r[3] + 2.0));
-                let mut sel = CommandSelection::of_pane(s, pane_id);
-                sel.folder_sizes_enabled &= !in_virtual;
-                let menu = menu_model(CommandMenu::Sort, sel);
-                open_command_menu(s, menu, point, trigger, tx);
-            });
-        },
-    );
-
-    let more_btn = dropdown_button(
-        "more".to_owned(),
-        t("command_bar.more"),
-        &icons::MORE,
-        None,
-        !in_virtual,
-        compact,
-        appearance,
-        move |_, tx| {
-            let trigger = more_key.clone();
-            tx.read_layout(more_key.clone(), move |s: &mut AppState, rect, tx| {
-                let point = rect.map(|r| (r[0], r[1] + r[3] + 2.0));
-                let sel = CommandSelection::of_pane(s, pane_id);
-                let menu = menu_model(CommandMenu::More, sel);
-                open_command_menu(s, menu, point, trigger, tx);
-            });
-        },
-    );
-
-    let trash_btn = if in_trash {
-        let enabled = trash_selected.is_some();
-        let size = if compact {
-            metrics::TOOLBAR_BUTTON
-        } else {
-            32.0
-        };
-        let icon_px = if compact { 16.0 } else { 17.0 };
-        let fg = if enabled {
-            p.text_secondary
-        } else {
-            p.text_disabled
-        };
-        let mut button = row()
-            .key("trash")
-            .size(size, size)
-            .center()
-            .radius(theme::RADIUS_MD)
-            .focusable(enabled)
-            .role("button")
-            .label(t("ops.delete"))
-            .help(t("ops.delete"))
-            .child(glyph(&icons::TRASH, icon_px, fg.ink()));
-        if let Some(sel) = trash_selected {
-            button = button
-                .cursor(rune::Cursor::Pointer)
-                .hover_fill(p.surface_hover.ink())
-                .press_fill(p.surface_active.ink())
-                .focus_ring(2.0, 1.0, p.focus_ring.ink())
-                .on_press(move |s: &mut AppState, _: &mut Tx| {
-                    super::trash::request_delete(s, sel);
-                });
-        } else {
-            button = button.cursor(rune::Cursor::Default).disabled(true);
-        }
-        button
-    } else {
-        cmd_button(
-            "trash",
-            &icons::TRASH,
-            t("ops.trash"),
-            has_selection,
-            compact,
-            appearance,
-            MenuCmd::Trash,
-        )
-    };
-
-    let sep = || el().w(1.0).h(20.0).fill(p.border_subtle.ink());
-
-    let mut bar = row()
-        .key("command-bar")
-        .w_full()
-        .h(metrics::COMMAND_BAR)
-        .px(metrics::SIDEBAR_PADDING)
-        .gap(if compact { 2.0 } else { 6.0 })
-        .center_y()
-        .fill(crate::theme::window_fill(p.bg).ink())
-        .border_sides([0.0, 0.0, 1.0, 0.0], p.border_subtle.ink())
-        .role("toolbar")
-        .label(t("command_bar.new"))
-        .child(new_btn)
-        .child(sep())
-        .child(cmd_button(
-            "cut",
-            &icons::CUT,
-            t("ops.cut"),
-            has_selection,
-            compact,
-            appearance,
-            MenuCmd::Cut,
-        ))
-        .child(cmd_button(
-            "copy",
-            &icons::COPY,
-            t("ops.copy"),
-            has_selection,
-            compact,
-            appearance,
-            MenuCmd::Copy,
-        ))
-        .child(cmd_button(
-            "paste",
-            &icons::PASTE,
-            t("ops.paste"),
-            !in_virtual,
-            compact,
-            appearance,
-            MenuCmd::Paste,
-        ))
-        .child(cmd_button(
-            "rename",
-            &icons::RENAME,
-            t("ops.rename"),
-            single,
-            compact,
-            appearance,
-            MenuCmd::Rename,
-        ))
-        .child(cmd_button(
-            "share",
-            &icons::SHARE,
-            share_label,
-            share_enabled,
-            compact,
-            appearance,
-            MenuCmd::Share,
-        ))
-        .child(trash_btn)
-        .child(sep())
-        .child(sort_btn)
-        .child(more_btn);
-
-    if in_trash {
-        let (trash_count, loading) = (super::trash::item_count(s), super::trash::is_loading(s));
-        let btn_h = if compact {
-            metrics::TOOLBAR_BUTTON
-        } else {
-            35.0
-        };
-        let reload_enabled = !loading;
-        let mut reload_btn = row()
-            .key("trash-reload")
-            .h(btn_h)
-            .px(if compact { 8.0 } else { 10.0 })
-            .gap(6.0)
-            .center_y()
-            .radius(theme::RADIUS_MD)
-            .focusable(reload_enabled)
-            .role("button")
-            .label(t("nav.reload"))
-            .help(t("nav.reload"))
-            .child(glyph(
-                &icons::RELOAD,
-                if compact { 15.0 } else { 16.0 },
-                if reload_enabled {
-                    p.text_secondary
-                } else {
-                    p.text_disabled
-                }
-                .ink(),
-            ));
-        if reload_enabled {
-            reload_btn = reload_btn
-                .cursor(rune::Cursor::Pointer)
-                .hover_fill(p.surface_hover.ink())
-                .press_fill(p.surface_active.ink())
-                .focus_ring(2.0, 1.0, p.focus_ring.ink())
-                .on_press(|s: &mut AppState, _: &mut Tx| {
-                    super::trash::reload(s);
-                });
-        } else {
-            reload_btn = reload_btn.cursor(rune::Cursor::Default).disabled(true);
-        }
-        if !compact {
-            reload_btn = reload_btn.child(txt(
-                t("nav.reload"),
-                TYPE_BODY_MEDIUM,
-                if reload_enabled {
-                    p.text_primary
-                } else {
-                    p.text_disabled
-                }
-                .ink(),
-            ));
-        }
-
-        let empty_enabled = !loading && trash_count > 0;
-        let mut empty_btn = row()
-            .key("trash-empty")
-            .h(btn_h)
-            .px(if compact { 8.0 } else { 10.0 })
-            .gap(6.0)
-            .center_y()
-            .radius(theme::RADIUS_MD)
-            .focusable(empty_enabled)
-            .role("button")
-            .label(t("trash.empty"))
-            .help(t("trash.empty"))
-            .child(glyph(
-                &icons::TRASH,
-                if compact { 15.0 } else { 16.0 },
-                if empty_enabled {
-                    p.text_secondary
-                } else {
-                    p.text_disabled
-                }
-                .ink(),
-            ));
-        if empty_enabled {
-            empty_btn = empty_btn
-                .cursor(rune::Cursor::Pointer)
-                .hover_fill(p.surface_hover.ink())
-                .press_fill(p.surface_active.ink())
-                .focus_ring(2.0, 1.0, p.focus_ring.ink())
-                .on_press(|s: &mut AppState, _: &mut Tx| {
-                    super::trash::request_empty(s);
-                });
-        } else {
-            empty_btn = empty_btn.cursor(rune::Cursor::Default).disabled(true);
-        }
-        if !compact {
-            empty_btn = empty_btn.child(txt(
-                t("trash.empty"),
-                TYPE_BODY_MEDIUM,
-                if empty_enabled {
-                    p.text_primary
-                } else {
-                    p.text_disabled
-                }
-                .ink(),
-            ));
-        }
-
-        bar = bar.child(sep()).child(reload_btn).child(empty_btn);
+    if !opens_menu {
+        run_menu_cmd(s, command, tx);
+        return;
     }
+    let trigger = key.to_owned();
+    tx.read_layout(key.to_owned(), move |s: &mut AppState, rect, tx| {
+        s.shell.overlays.menu_point = rect.map(|r| (r[0], r[1] + r[3] + 2.0));
+        s.shell.overlays.menu_trigger = Some(trigger);
+        run_menu_cmd(s, command, tx);
+    });
+}
 
-    if in_bookmarks {
-        let btn_h = if compact {
-            metrics::TOOLBAR_BUTTON
-        } else {
-            35.0
-        };
-        let new_col_btn = row()
-            .key("bookmarks/new-collection")
-            .h(btn_h)
-            .px(if compact { 8.0 } else { 10.0 })
-            .gap(6.0)
-            .center_y()
-            .radius(theme::RADIUS_MD)
-            .focusable(true)
-            .role("button")
-            .label(t("bookmarks.new_collection"))
-            .help(t("bookmarks.new_collection"))
-            .cursor(rune::Cursor::Pointer)
-            .hover_fill(p.surface_hover.ink())
-            .press_fill(p.surface_active.ink())
-            .focus_ring(2.0, 1.0, p.focus_ring.ink())
-            .on_press(|s: &mut AppState, _: &mut Tx| {
-                super::bookmarks::open_new_collection_dialog(s);
-            })
-            .child(glyph(
-                &icons::FOLDER,
-                if compact { 15.0 } else { 16.0 },
-                p.text_secondary.ink(),
-            ));
-        let new_col_btn = if !compact {
-            new_col_btn.child(txt(
-                t("bookmarks.new_collection"),
-                TYPE_BODY_MEDIUM,
-                p.text_primary.ink(),
-            ))
-        } else {
-            new_col_btn
-        };
+fn action_button(
+    Button { id, action, named }: Button,
+    context: &Context,
+    prefix: &str,
+    style: Style,
+) -> El {
+    let p = style.appearance.palette();
+    let enabled = action.enabled(context);
+    let name = action.name(context);
+    let (icon_ink, text_ink, chevron_ink) = if !enabled {
+        (p.text_disabled, p.text_disabled, p.text_disabled)
+    } else if action.checked(context) {
+        // What it switches is on, which changes the files in view.
+        (p.accent, p.accent, p.accent)
+    } else {
+        (p.text_secondary, p.text_primary, p.text_muted)
+    };
+    let mut button = button(name.clone(), action.help(context), enabled, style).child(glyph(
+        action.icon,
+        style.icon(),
+        icon_ink.ink(),
+    ));
+    button = if named || action.is_menu() {
+        button.px(side_padding(named)).gap(INNER_GAP)
+    } else {
+        button.w(style.height()).justify_center()
+    };
+    if named {
+        button = button.child(txt(name, TYPE_BODY_MEDIUM, text_ink.ink()));
+    }
+    if action.is_menu() {
+        button = button.child(glyph(&icons::CHEVRON_DOWN, CHEVRON_W, chevron_ink.ink()));
+    }
+    // Focus is asked for by key, and split panes repeat the buttons.
+    let key = format!("{prefix}/{}", action.key);
+    if !enabled {
+        // A disabled button takes no presses, but it can still be removed.
+        return customizable(row().child(button.key(key)), style.pane, Some(id), None);
+    }
+    let trigger = Some(key.clone());
+    let button = button
+        .key(key.clone())
+        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+            press(s, tx, style.pane, &key, action.command);
+        });
+    customizable(button, style.pane, Some(id), trigger)
+}
 
-        let add_btn = row()
-            .key("bookmarks/add")
-            .h(btn_h)
-            .px(if compact { 8.0 } else { 10.0 })
-            .gap(6.0)
-            .center_y()
-            .radius(theme::RADIUS_MD)
-            .focusable(true)
-            .role("button")
-            .label(t("bookmarks.add"))
-            .help(t("bookmarks.add"))
-            .cursor(rune::Cursor::Pointer)
-            .hover_fill(p.surface_hover.ink())
-            .press_fill(p.surface_active.ink())
-            .focus_ring(2.0, 1.0, p.focus_ring.ink())
-            .on_press(|s: &mut AppState, _: &mut Tx| {
-                super::bookmarks::open_add_dialog(s);
-            })
-            .child(glyph(
-                &icons::PLUS_CIRCLE,
-                if compact { 15.0 } else { 16.0 },
-                p.text_secondary.ink(),
-            ));
-        let add_btn = if !compact {
-            add_btn.child(txt(
-                t("bookmarks.add"),
-                TYPE_BODY_MEDIUM,
-                p.text_primary.ink(),
-            ))
-        } else {
-            add_btn
-        };
+/// A button that only the Trash or Bookmarks shows, always with its name when there is
+/// room.
+fn place_button(action: &'static Action, context: &Context, prefix: &str, style: Style) -> El {
+    let p = style.appearance.palette();
+    let enabled = action.enabled(context);
+    let name = action.name(context);
+    let (icon_ink, text_ink) = if enabled {
+        (p.text_secondary, p.text_primary)
+    } else {
+        (p.text_disabled, p.text_disabled)
+    };
+    let (padding, icon) = place_metrics(style);
+    let mut button = button(name.clone(), name.clone(), enabled, style)
+        .key(action.key)
+        .px(padding)
+        .gap(INNER_GAP)
+        .child(glyph(action.icon, icon, icon_ink.ink()));
+    if !style.compact {
+        button = button.child(txt(name, TYPE_BODY_MEDIUM, text_ink.ink()));
+    }
+    if enabled {
+        let key = format!("{prefix}/{}", action.key);
+        button = button.on_press(move |s: &mut AppState, tx: &mut Tx| {
+            press(s, tx, style.pane, &key, action.command);
+        });
+    }
+    button
+}
 
-        let bm_layout = s.bookmarks.layout;
-        let seg_btn = |key: &'static str,
-                       ic: &'static rune::Icon,
-                       help: String,
-                       active: bool,
-                       layout: super::bookmarks::BookmarkLayout| {
+fn more_button(context: &Context, overflow: bool, prefix: &str, style: Style) -> El {
+    let p = style.appearance.palette();
+    let enabled = overflow || context.place == Place::Folder;
+    let (icon_ink, chevron_ink) = if enabled {
+        (p.text_secondary, p.text_muted)
+    } else {
+        (p.text_disabled, p.text_disabled)
+    };
+    let label = t("command_bar.more");
+    let key = format!("{prefix}/more");
+    let mut button = button(label.clone(), label, enabled, style)
+        .key(key.clone())
+        .px(side_padding(false))
+        .gap(INNER_GAP)
+        .child(glyph(&icons::MORE, style.icon(), icon_ink.ink()))
+        .child(glyph(&icons::CHEVRON_DOWN, CHEVRON_W, chevron_ink.ink()));
+    if enabled {
+        button = button.on_press(move |s: &mut AppState, tx: &mut Tx| {
+            press(
+                s,
+                tx,
+                style.pane,
+                &key,
+                MenuCmd::CommandMenu(CommandMenu::More),
+            );
+        });
+    }
+    button
+}
+
+/// Grid or list switch at the end of the bar in Bookmarks.
+fn bookmark_layouts(s: &AppState, appearance: theme::Appearance) -> El {
+    use super::bookmarks::BookmarkLayout;
+    let p = appearance.palette();
+    let segment =
+        |key: &'static str, icon: &'static rune::Icon, help: String, layout: BookmarkLayout| {
+            let ink = if s.bookmarks.layout == layout {
+                p.accent
+            } else {
+                p.text_secondary
+            };
             row()
                 .key(key)
                 .size(28.0, 26.0)
@@ -739,57 +502,114 @@ pub(super) fn view(
                 .cursor(rune::Cursor::Pointer)
                 .focus_ring(1.5, 1.0, p.focus_ring.ink())
                 .on_press(move |s: &mut AppState, _: &mut Tx| s.bookmarks.layout = layout)
-                .child(glyph(
-                    ic,
-                    15.0,
-                    if active {
-                        p.accent.ink()
-                    } else {
-                        p.text_secondary.ink()
-                    },
-                ))
+                .child(glyph(icon, 15.0, ink.ink()))
         };
-        let layout_switch = row()
-            .h(30.0)
-            .px(2.0)
-            .gap(2.0)
-            .center_y()
-            .radius(7.0)
-            .fill(p.surface_overlay.ink())
-            .border(1.0, p.border.ink())
-            .child(seg_btn(
-                "bookmarks/layout/grid",
-                &icons::GRID,
-                t("bookmarks.view.grid"),
-                bm_layout == super::bookmarks::BookmarkLayout::Grid,
-                super::bookmarks::BookmarkLayout::Grid,
-            ))
-            .child(seg_btn(
-                "bookmarks/layout/list",
-                &icons::LIST,
-                t("bookmarks.view.list"),
-                bm_layout == super::bookmarks::BookmarkLayout::List,
-                super::bookmarks::BookmarkLayout::List,
-            ));
+    row()
+        .h(30.0)
+        .px(2.0)
+        .gap(2.0)
+        .center_y()
+        .radius(7.0)
+        .fill(p.surface_overlay.ink())
+        .border(1.0, p.border.ink())
+        .child(segment(
+            "bookmarks/layout/grid",
+            &icons::GRID,
+            t("bookmarks.view.grid"),
+            BookmarkLayout::Grid,
+        ))
+        .child(segment(
+            "bookmarks/layout/list",
+            &icons::LIST,
+            t("bookmarks.view.list"),
+            BookmarkLayout::List,
+        ))
+}
 
-        bar = bar
-            .child(sep())
-            .child(new_col_btn)
-            .child(add_btn)
-            .child(el().grow(1.0).min_w(0.0))
-            .child(layout_switch);
+fn room(s: &AppState, pane: u32) -> Room {
+    s.pane_room.get(&pane).copied().unwrap_or_default()
+}
+
+/// Render one pane's command bar.
+pub(super) fn view(
+    s: &AppState,
+    pane: &PaneView,
+    appearance: theme::Appearance,
+    narrow: bool,
+    lifted: bool,
+) -> El {
+    let p = appearance.palette();
+    let context = Context::of_pane(s, pane.id);
+    let style = Style::of_pane(s, pane, narrow, appearance);
+    let prefix = if lifted {
+        "shell/chrome-top/command-bar".to_owned()
     } else {
-        bar = bar
-            .child(el().grow(1.0).min_w(0.0))
-            .child(crate::views::toolbar::trailing_controls(
-                &pane.toolbar,
-                room,
-                compact,
-                appearance,
-            ));
+        format!("pane/{}/command-bar", pane.id)
+    };
+    let separator = |index: usize| {
+        el().key(format!("separator-{index}"))
+            .w(SEPARATOR_W)
+            .h(20.0)
+            .fill(p.border_subtle.ink())
+    };
+
+    let buttons = Buttons::of_pane(s, &context, style);
+    let id = pane.id;
+    // It takes what the controls at the end leave, whatever it holds.
+    let mut actions = row()
+        .w(0.0)
+        .grow(1.0)
+        .h_full()
+        .gap(style.gap())
+        .center_y()
+        .on_layout(move |s: &mut AppState, rect: [f32; 4]| {
+            if s.command_bar_width.get(&id) != Some(&rect[2]) {
+                s.command_bar_width.insert(id, rect[2]);
+            }
+        });
+    let end = buttons.shown.len();
+    for (index, item) in buttons.shown.into_iter().enumerate() {
+        actions = actions.child(match item {
+            Some(button) => action_button(button, &context, &prefix, style),
+            None => separator(index),
+        });
+    }
+    actions = actions.child(more_button(
+        &context,
+        !buttons.hidden.is_empty(),
+        &prefix,
+        style,
+    ));
+    if !buttons.place.is_empty() {
+        actions = actions.child(separator(end));
+    }
+    for action in buttons.place {
+        actions = actions.child(place_button(action, &context, &prefix, style));
     }
 
-    let bar = bar;
+    let bar = row()
+        .key("command-bar")
+        .w_full()
+        .h(metrics::COMMAND_BAR)
+        .px(metrics::SIDEBAR_PADDING)
+        .gap(style.gap())
+        .center_y()
+        .fill(crate::theme::window_fill(p.bg).ink())
+        .border_sides([0.0, 0.0, 1.0, 0.0], p.border_subtle.ink())
+        .role("toolbar")
+        .label(t("toolbar.placed"))
+        .child(actions)
+        .child(if context.place == Place::Bookmarks {
+            bookmark_layouts(s, appearance)
+        } else {
+            crate::views::toolbar::trailing_controls(
+                &pane.toolbar,
+                room(s, pane.id),
+                style.compact,
+                appearance,
+            )
+        });
+    let bar = customizable(bar, pane.id, None, None);
 
     if pane.active {
         bar
@@ -803,7 +623,7 @@ mod tests {
     use super::*;
     use crate::views::files::{FilesHost, FilesPane};
     use crate::views::shell::{ShellView, view as shell_view};
-    use cajonera_core::{EntryKind, FileEntry, PaneId};
+    use cajonera_core::{EntryKind, FileEntry, PaneId, SortSpec};
     use rune::{Cx, Env, Runtime};
     use std::path::PathBuf;
 
@@ -841,13 +661,14 @@ mod tests {
     fn command_bar_menus_match_selection_state() {
         let none = menu_model(
             CommandMenu::New,
-            CommandSelection {
+            &Context {
                 count: 0,
                 entries: 2,
                 single_file: false,
                 sort: SortSpec::default(),
-                ..CommandSelection::default()
+                ..Context::default()
             },
+            &[],
         );
         let new_keys: Vec<&str> = none.items.iter().map(|i| i.key.as_str()).collect();
         assert_eq!(new_keys, ["new-folder", "new-file"]);
@@ -855,13 +676,14 @@ mod tests {
 
         let single_more = menu_model(
             CommandMenu::More,
-            CommandSelection {
+            &Context {
                 count: 1,
                 entries: 2,
                 single_file: true,
                 sort: SortSpec::default(),
-                ..CommandSelection::default()
+                ..Context::default()
             },
+            &[],
         );
         let item = |k: &str| single_more.items.iter().find(|i| i.key == k).unwrap();
         assert!(item("copy-path").enabled);
@@ -874,13 +696,14 @@ mod tests {
 
         let empty_more = menu_model(
             CommandMenu::More,
-            CommandSelection {
+            &Context {
                 count: 0,
                 entries: 0,
                 single_file: false,
                 sort: SortSpec::default(),
-                ..CommandSelection::default()
+                ..Context::default()
             },
+            &[],
         );
         let empty_item = |k: &str| empty_more.items.iter().find(|i| i.key == k).unwrap();
         assert!(!empty_item("copy-path").enabled);
@@ -1004,5 +827,389 @@ mod tests {
             .expect("spawn test thread")
             .join()
             .expect("test thread panicked");
+    }
+
+    fn on_big_stack(f: impl FnOnce() + Send + 'static) {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(f)
+            .expect("spawn test thread")
+            .join()
+            .expect("test thread panicked");
+    }
+
+    /// A folder with one file selected and `toolbar` as the `[toolbar]` section.
+    fn customized(dir: &tempfile::TempDir, toolbar: &str) -> AppState {
+        let entries = vec![
+            sample_entry(1, "a.txt", EntryKind::File),
+            sample_entry(2, "b.txt", EntryKind::File),
+        ];
+        let selected = vec![entries[0].path.clone()];
+        AppState {
+            config: Some(cajonera_core::config::ConfigFile::from_source(
+                dir.path().join("config.toml"),
+                &format!("[toolbar]\n{toolbar}"),
+            )),
+            ..state_with_entries(entries, selected)
+        }
+    }
+
+    fn runtime(state: AppState, width: f32) -> Runtime<AppState> {
+        let mut rt = Runtime::new(state, render_shell, (width, 760.0), Env::new(true, 1.0));
+        for step in 0..30 {
+            let _ = rt.frame(step as f64 / 60.0);
+        }
+        rt
+    }
+
+    /// Every action the bar takes, all of them with their name.
+    fn everything() -> (String, Vec<&'static Action>) {
+        let actions: Vec<_> = actions::offered(true).collect();
+        let ids: Vec<_> = actions.iter().map(|action| action.id).collect();
+        (format!("items = {ids:?}\nlabels = {ids:?}\n"), actions)
+    }
+
+    const BAR: &str = "shell/chrome-top/command-bar";
+
+    fn rect(rt: &Runtime<AppState>, key: &str) -> [f32; 4] {
+        rt.presented(key).unwrap_or_else(|| panic!("{key}")).0
+    }
+
+    fn menu_keys(rt: &Runtime<AppState>) -> Vec<String> {
+        let menu = rt.state.shell.overlays.menu.as_ref().expect("a menu");
+        menu.items.iter().map(|item| item.key.clone()).collect()
+    }
+
+    /// The widths decide what fits, so they have to be the ones on screen.
+    #[test]
+    fn computed_widths_are_the_ones_on_screen() {
+        on_big_stack(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let (toolbar, actions) = everything();
+            {
+                for narrow in [false, true] {
+                    let mut state = customized(&dir, &toolbar);
+                    state.shell.narrow = narrow;
+                    let rt = runtime(state, 4000.0);
+                    let s = &rt.state;
+                    let context = Context::of_pane(s, 0);
+                    let pane = &s.shell.panes[0];
+                    let style = Style::of_pane(s, pane, narrow, s.appearance());
+                    assert_eq!(style.compact, narrow);
+                    let buttons = Buttons::of_pane(s, &context, style);
+                    assert!(buttons.hidden.is_empty());
+                    assert_eq!(buttons.shown.len(), actions.len());
+                    for button in buttons.shown.iter().flatten() {
+                        let laid = rect(&rt, &format!("{BAR}/{}", button.action.key))[2];
+                        let computed = button_width(button, &context, style);
+                        assert!(
+                            (laid - computed).abs() <= 1.0,
+                            "{}: {laid} on screen, {computed} computed",
+                            button.id
+                        );
+                    }
+                    let more = rect(&rt, &format!("{BAR}/more"))[2];
+                    assert!((more - more_width(style)).abs() <= 1.0);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn what_does_not_fit_goes_to_the_top_of_the_more_menu() {
+        on_big_stack(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let (toolbar, actions) = everything();
+            for width in [300.0, 420.0, 640.0, 900.0, 1180.0, 1600.0] {
+                let mut rt = runtime(customized(&dir, &toolbar), width);
+                let bar = rect(&rt, BAR);
+                let shown: Vec<&str> = actions
+                    .iter()
+                    .map(|action| action.key)
+                    .filter(|key| rt.presented(&format!("{BAR}/{key}")).is_some())
+                    .collect();
+                assert!(!shown.is_empty(), "{width}");
+                // Medium windows hide the names, so everything fits there.
+                assert_eq!(shown.len() < actions.len(), width != 1180.0, "{width}");
+                let end = ["toolbar/views", "toolbar/layouts", "toolbar/overflow"]
+                    .iter()
+                    .filter_map(|key| rt.presented(key))
+                    .map(|(rect, _)| rect[0])
+                    .fold(bar[0] + bar[2], f32::min);
+                let mut last = 0.0;
+                for key in shown.iter().copied().chain(["more"]) {
+                    let at = rect(&rt, &format!("{BAR}/{key}"));
+                    assert!(at[0] >= last, "{key} overlaps at {width}");
+                    last = at[0] + at[2];
+                    assert!(last <= end + 0.5, "{key} is cut at {width}");
+                }
+
+                rt.click(&format!("{BAR}/more"));
+                let _ = rt.frame(0.0);
+                let menu = menu_keys(&rt);
+                let hidden: Vec<&str> = actions.iter().map(|a| a.key).skip(shown.len()).collect();
+                assert_eq!(menu[..hidden.len()], hidden, "{width}");
+                let mut unique = menu.clone();
+                unique.retain(|key| !key.is_empty());
+                let count = unique.len();
+                unique.sort();
+                unique.dedup();
+                assert_eq!(unique.len(), count, "repeated rows at {width}: {menu:?}");
+            }
+        });
+    }
+
+    #[test]
+    fn split_panes_overflow_on_their_own() {
+        on_big_stack(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let (toolbar, actions) = everything();
+            let mut state = AppState::default();
+            state
+                .workspace
+                .open_tab(dir.path(), cajonera_core::ViewMode::Details);
+            state.sync_shell();
+            assert!(state.split_pane(cajonera_core::SplitAxis::Horizontal));
+            state.sync_shell();
+            state.config = customized(&dir, &toolbar).config;
+            let rt = runtime(state, 1180.0);
+            assert_eq!(rt.state.shell.panes.len(), 2);
+            for pane in &rt.state.shell.panes {
+                let id = pane.id;
+                let bar = rect(&rt, &format!("pane/{id}/command-bar"));
+                let more = rect(&rt, &format!("pane/{id}/command-bar/more"));
+                let controls = rect(&rt, &format!("pane/{id}/toolbar/overflow"));
+                assert!(more[0] + more[2] <= controls[0] && controls[0] < bar[0] + bar[2]);
+                let context = Context::of_pane(&rt.state, id);
+                let style = Style::of_pane(&rt.state, pane, false, rt.state.appearance());
+                let buttons = Buttons::of_pane(&rt.state, &context, style);
+                assert!(!buttons.hidden.is_empty());
+                assert_eq!(buttons.shown.len() + buttons.hidden.len(), actions.len());
+            }
+        });
+    }
+
+    /// A menu that lost its button to the More menu opens from there.
+    #[test]
+    fn a_menu_in_the_more_menu_still_opens() {
+        on_big_stack(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut ids: Vec<_> = actions::offered(false).map(|action| action.id).collect();
+            ids.retain(|id| *id != "command_bar.sort");
+            ids.push("command_bar.sort");
+            let mut rt = runtime(customized(&dir, &format!("items = {ids:?}")), 420.0);
+            rt.click(&format!("{BAR}/more"));
+            let _ = rt.frame(0.0);
+            rt.click("menu/sort");
+            let _ = rt.frame(0.0);
+            assert_eq!(menu_keys(&rt)[0], "sort-name");
+            assert!(rt.state.shell.overlays.menu_point.is_some());
+        });
+    }
+
+    #[test]
+    fn unknown_ids_and_idle_separators_leave_no_gap() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = customized(
+            &dir,
+            r#"items = ["separator", "ops.copy", "separator", "future.action", "separator", "ops.cut", "separator"]"#,
+        );
+        let style = Style::of_pane(&s, &s.shell.panes[0], false, s.appearance());
+        let buttons = Buttons::of_pane(&s, &Context::default(), style);
+        let ids: Vec<_> = buttons.shown.iter().map(|b| b.map(|b| b.id)).collect();
+        assert_eq!(ids, [Some("ops.copy"), None, Some("ops.cut")]);
+    }
+
+    #[test]
+    fn fitting_counts_whole_items() {
+        assert_eq!(fitting(&[10.0, 10.0, 10.0], 2.0, 36.0), 3);
+        assert_eq!(fitting(&[10.0, 10.0, 10.0], 2.0, 35.0), 2);
+        assert_eq!(fitting(&[10.0], 2.0, -5.0), 0);
+        assert_eq!(
+            tidy(vec![None, Some(1), None, None, Some(2), None]).len(),
+            3
+        );
+    }
+
+    #[test]
+    fn the_trash_keeps_its_own_buttons_whatever_the_bar_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let trash = Context {
+            place: Place::Trash,
+            ..Context::default()
+        };
+        let own = |items: &str, context: &Context| {
+            let s = customized(&dir, &format!("items = {items}"));
+            let style = Style::of_pane(&s, &s.shell.panes[0], false, s.appearance());
+            let buttons = Buttons::of_pane(&s, context, style);
+            let shown: Vec<_> = buttons
+                .shown
+                .iter()
+                .flatten()
+                .map(|b| b.action.id)
+                .collect();
+            let place: Vec<_> = buttons.place.iter().map(|action| action.id).collect();
+            (shown, place)
+        };
+        assert_eq!(
+            own(r#"["ops.copy", "ops.trash"]"#, &trash),
+            (
+                vec!["ops.copy", "trash.delete"],
+                vec!["trash.reload", "trash.empty"]
+            )
+        );
+        assert_eq!(
+            own(r#"["ops.trash", "ops.delete", "nav.reload"]"#, &trash),
+            (vec!["trash.delete", "trash.reload"], vec!["trash.empty"]),
+            "nothing appears twice"
+        );
+        assert_eq!(
+            own("[]", &trash).1,
+            ["trash.delete", "trash.reload", "trash.empty"]
+        );
+        assert!(own("[]", &Context::default()).1.is_empty());
+    }
+
+    #[test]
+    fn outside_a_folder_the_more_menu_only_holds_what_did_not_fit() {
+        let trash = Context {
+            place: Place::Trash,
+            ..Context::default()
+        };
+        let copy = Button {
+            id: actions::COPY.id,
+            action: &actions::COPY,
+            named: false,
+        };
+        assert!(menu_model(CommandMenu::More, &trash, &[]).items.is_empty());
+        assert_eq!(
+            menu_model(CommandMenu::More, &trash, &[copy]).items.len(),
+            1
+        );
+    }
+
+    fn right_click(rt: &mut Runtime<AppState>, key: &str) {
+        let [x, y, w, h] = rect(rt, key);
+        rt.secondary_down(x + w / 2.0, y + h / 2.0);
+        rt.secondary_up(x + w / 2.0, y + h / 2.0);
+        let _ = rt.frame(0.0);
+        let _ = rt.frame(0.0);
+    }
+
+    #[test]
+    fn right_click_removes_a_button_even_when_it_is_disabled() {
+        on_big_stack(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = customized(&dir, r#"items = ["ops.copy", "ops.open_new_tab"]"#);
+            state.files.clear();
+            let mut rt = runtime(state, 1180.0);
+            let key = format!("{BAR}/{}", actions::OPEN_NEW_TAB.key);
+            assert!(!actions::OPEN_NEW_TAB.enabled(&Context::of_pane(&rt.state, 0)));
+            right_click(&mut rt, &key);
+            assert_eq!(
+                menu_keys(&rt),
+                ["toolbar-remove", "toolbar-text", "", "toolbar-customize"]
+            );
+            rt.click("menu/toolbar-text");
+            let _ = rt.frame(0.0);
+            let config = |rt: &Runtime<AppState>| super::super::toolbar_editor::config(&rt.state);
+            assert!(config(&rt).shows_label("ops.open_new_tab"));
+
+            right_click(&mut rt, &key);
+            let menu = rt.state.shell.overlays.menu.as_ref().unwrap();
+            assert!(menu.items[1].checked);
+            rt.click("menu/toolbar-remove");
+            for step in 30..60 {
+                let _ = rt.frame(step as f64 / 60.0);
+            }
+            assert_eq!(config(&rt).items(), ["ops.copy"]);
+            assert!(rt.presented(&key).is_none());
+            let mut on_more = false;
+            rt.update(|_, tx| on_more = tx.focus_within(&format!("{BAR}/more")));
+            assert!(on_more, "the keyboard stays in the bar");
+        });
+    }
+
+    #[test]
+    fn the_bar_itself_and_its_fixed_buttons_only_offer_to_customize() {
+        on_big_stack(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut rt = runtime(customized(&dir, r#"items = ["ops.copy"]"#), 1180.0);
+            right_click(&mut rt, BAR);
+            assert_eq!(menu_keys(&rt), ["toolbar-customize"]);
+            rt.update(|s, _| s.shell.overlays.menu = None);
+            let _ = rt.frame(0.0);
+            right_click(&mut rt, &format!("{BAR}/more"));
+            assert_eq!(menu_keys(&rt), ["toolbar-customize"]);
+            rt.click("menu/toolbar-customize");
+            let _ = rt.frame(0.0);
+            assert!(rt.state.shell.overlays.toolbar_editor.is_some());
+        });
+    }
+
+    #[test]
+    fn closing_a_menu_returns_the_keyboard_to_its_button() {
+        on_big_stack(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut rt = runtime(customized(&dir, ""), 1180.0);
+            let key = format!("{BAR}/sort");
+            rt.click(&key);
+            let _ = rt.frame(1.0);
+            assert_eq!(menu_keys(&rt)[0], "sort-name");
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Escape,
+                mods: rune::Mods::NONE,
+            });
+            let _ = rt.frame(1.1);
+            let _ = rt.frame(1.2);
+            assert!(rt.state.shell.overlays.menu.is_none());
+            let mut on = false;
+            rt.update(|_, tx| on = tx.focus_within(&key));
+            assert!(on);
+        });
+    }
+
+    #[test]
+    fn the_keyboard_opens_the_menu_of_the_focused_button() {
+        on_big_stack(|| {
+            let dir = tempfile::tempdir().unwrap();
+            for key in [rune::Key::ContextMenu, rune::Key::Function(10)] {
+                let mut rt = runtime(customized(&dir, r#"items = ["ops.copy"]"#), 1180.0);
+                rt.update(|_, tx| tx.focus(format!("{BAR}/copy"), true));
+                let _ = rt.frame(0.0);
+                rt.key(rune::KeyEvent {
+                    key,
+                    mods: rune::Mods {
+                        shift: true,
+                        ..rune::Mods::NONE
+                    },
+                });
+                let _ = rt.frame(0.0);
+                assert_eq!(menu_keys(&rt)[0], "toolbar-remove");
+            }
+        });
+    }
+
+    /// The menu of the files repeats some of these actions with its own code.
+    #[test]
+    fn the_file_menu_names_the_same_actions_the_same_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = customized(&dir, "");
+        let mut shared = 0;
+        for _ in 0..2 {
+            for item in super::super::keys::context_menu_model(&s).items {
+                let Some(action) =
+                    actions::offered(true).find(|action| action.command == item.action)
+                else {
+                    continue;
+                };
+                shared += 1;
+                assert_eq!(item.label, action.name(&Context::of_pane(&s, 0)));
+                assert_eq!(item.shortcut.as_deref(), action.shortcut, "{}", action.id);
+            }
+            let files = s.files.get_mut(&PaneId(0)).unwrap();
+            files.files_mut().selection.none();
+        }
+        assert!(shared >= 15, "{shared}");
     }
 }

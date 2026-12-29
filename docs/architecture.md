@@ -194,8 +194,16 @@ As built (2026-12-12): every module below is declared in `lib.rs`; tests live in
 | `i18n` | `rust-i18n` catalogs, locale negotiation, `t`/`t_args`/plural helpers |
 | `views/mod` | Layout metrics from the design, glyphs/icons, the `ShellActions` seam |
 | `views/shell` | Window shell (tab strip, sidebar, panes, status bar, inspector), overlays (menu, dialog, toast, task center) and global key handling |
+| `views/shell/actions` | Action catalog: stable id, name, icon, shortcut, command and availability. The command bar, its menus and its editor read it; a command palette or configurable shortcuts can use the same ids |
+| `views/shell/command_bar` · `toolbar_editor` | Command bar built from the catalog and `[toolbar]`, with its overflow, and the editor that changes it |
 | `views/sidebar` · `toolbar` · `breadcrumbs` · `tabs` · `status` | Region renderers over small plain view-model structs |
 | `views/files` | `FilesPane`/`FilesState`: selection model, Details (`rune-kit Table`), List, Icons grid (marquee), empty/error/loading states, keyboard cursor |
+
+**Adding an action to the command bar:**
+
+1. Add one entry to the catalog, with its own id, icon and availability. That is enough to offer it in the editor, the bar and the More menu. An action that switches something also reports it in `checked`, which tints its button.
+2. To show it by default, add the id to `DEFAULT_ITEMS` in `cajonera-core::config::toolbar`. A bar the user already customized does not change; there the action waits in the editor's list.
+3. A button can be removed or end up in More, so it must not be the only sign that something is on. State such as active filters needs its own place in the bar, beside the actions: they give up that width and overflow on their own.
 
 **Dependency rule:** views never call `std::fs`; they send a `Command` or mutate plain state. Core never imports `rune`. The only shared types are plain data in `cajonera-core`.
 
