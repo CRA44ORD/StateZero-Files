@@ -1,9 +1,9 @@
-<h1 align="center">Cajonera</h1>
+<h1 align="center">StateZero Files</h1>
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/cajonera-header-light.png">
-    <img src="docs/assets/cajonera-icon.png" alt="Cajonera" width="72">
+    <img src="docs/assets/cajonera-icon.png" alt="StateZero Files" width="72">
   </picture>
 </p>
 

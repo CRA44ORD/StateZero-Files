@@ -1915,6 +1915,37 @@ pub(super) fn window_view(s: &AppState, cx: &mut rune::Cx<AppState>) -> El {
     )
 }
 
+/// StateZero full wordmark above the settings version footer: white on dark
+/// appearances, black on light ones. The bundled SVG is rasterized once and
+/// cached; missing art degrades to an empty element.
+fn brand_logo(dark: bool) -> El {
+    static LIGHT: OnceLock<Option<Pixels>> = OnceLock::new();
+    static DARK: OnceLock<Option<Pixels>> = OnceLock::new();
+    let cache = if dark { &DARK } else { &LIGHT };
+    let pixels = cache.get_or_init(|| {
+        let svg = if dark {
+            include_str!("../../../../../assets/icons/statezero-full-white.svg")
+        } else {
+            include_str!("../../../../../assets/icons/statezero-full-black.svg")
+        };
+        cajonera_core::thumb::rasterize_bundled_svg(svg, 448)
+            .map(|(w, h, rgba)| Pixels::from_rgba(w, h, rgba))
+    });
+    let Some(pixels) = pixels else {
+        return el();
+    };
+    let (width, height) = pixels.size();
+    if width == 0 {
+        return el();
+    }
+    let display_w = 150.0;
+    let display_h = display_w * height as f32 / width as f32;
+    col().px(14.).child(
+        el().size(display_w, display_h)
+            .pixels_fit(pixels, SurfaceFit::Fit),
+    )
+}
+
 pub(super) fn view(s: &AppState, a: theme::Appearance) -> El {
     let p = a.palette();
     let look = rune_settings::Look {
@@ -2685,6 +2716,7 @@ pub(super) fn view(s: &AppState, a: theme::Appearance) -> El {
                 .side(&title)
                 .child(nav)
                 .child(el().grow(1.).min_h(0.))
+                .child(brand_logo(a.is_dark()))
                 .child(footer);
 
             let main_col = rune_settings::content()

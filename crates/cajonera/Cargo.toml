@@ -3,7 +3,7 @@ name = "cajonera"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Cajonera: a native file manager built with Rust and Rune."
+description = "StateZero Files: a native file manager built with Rust and Rune (fork of Cajonera)."
 
 [[bin]]
 name = "cajonera"

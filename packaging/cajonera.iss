@@ -1,4 +1,4 @@
-﻿; Per-user installer for Cajonera (Inno Setup 6).
+﻿; Per-user installer for StateZero Files (Inno Setup 6).
 ;
 ; Keep this file as UTF-8 with BOM: the messages at the end are not ASCII.
 ;
@@ -13,7 +13,7 @@
 ; casing of that folder must match entry("cajonera", ...) in main.rs.
 ; No Authenticode certificate: SmartScreen may warn about the unsigned setup.
 
-#define AppName "Cajonera"
+#define AppName "StateZero Files"
 #define AppVersion "0.8.0"
 #define AppPublisher "Javier Cordero"
 #define AppExeName "cajonera.exe"
@@ -46,7 +46,7 @@ UsePreviousAppDir=yes
 ChangesAssociations=yes
 ChangesEnvironment=no
 OutputDir=out
-OutputBaseFilename=Cajonera-{#AppVersion}-x64-setup
+OutputBaseFilename=StateZeroFiles-{#AppVersion}-x64-setup
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern

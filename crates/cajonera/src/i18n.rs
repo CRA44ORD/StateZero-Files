@@ -443,7 +443,7 @@ mod tests {
 
     #[test]
     fn catalogs_are_compiled_into_the_binary() {
-        assert_eq!(_rust_i18n_translate("en", "app.name"), "Cajonera");
+        assert_eq!(_rust_i18n_translate("en", "app.name"), "StateZero Files");
         assert_eq!(_rust_i18n_translate("en", "common.cancel"), "Cancel");
         assert_eq!(_rust_i18n_translate("es", "common.cancel"), "Cancelar");
         assert_eq!(_rust_i18n_translate("pt-BR", "common.cancel"), "Cancelar");

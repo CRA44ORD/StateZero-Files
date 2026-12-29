@@ -1,4 +1,4 @@
-//! Cajonera: native file manager shell built with Rune.
+//! StateZero Files: native file manager shell built with Rune (fork of Cajonera).
 //!
 //! The window is one AppSpec; deferred startup is installed through the App
 //! builder because AppSpec has no `on_ready` field at the pinned Rune rev.
@@ -60,7 +60,7 @@ fn explorer_app(primary: bool) -> rune::App<state::AppState> {
         poll: Some(poll::poll),
         scenes: scenes::ALL,
         ..rune::AppSpec::new(
-            "Cajonera",
+            "StateZero Files",
             (1100.0, 720.0),
             state::AppState::default,
             app::view,
