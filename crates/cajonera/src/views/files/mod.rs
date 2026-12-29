@@ -45,7 +45,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use cajonera_core::{
     EntryKind, FileEntry, Generation, SortBy, SortSpec, ThumbClass, ThumbKey, ViewMode,
@@ -578,6 +578,13 @@ pub trait FilesHost: 'static {
     }
     /// A row was single-clicked, after the selection moved to it.
     fn clicked(&mut self, _path: &Path, _tx: &mut Tx) {}
+    /// A row was pressed; `was_selected` tells whether it already belonged to
+    /// the selection before this press (for the Explorer-style slow second
+    /// click that starts a rename). Hosts may intercept it; the default just
+    /// forwards to [`Self::clicked`].
+    fn entry_pressed(&mut self, path: &Path, _was_selected: bool, tx: &mut Tx) {
+        self.clicked(path, tx);
+    }
     /// Both halves of the pane at once, for keyboard and click handling.
     fn split_mut(&mut self) -> (&mut FilesState, &[FileEntry]);
     /// A column header was pressed; the view already updated its sort state.
@@ -610,6 +617,12 @@ pub trait FilesHost: 'static {
     /// Optional themed icon pixels for an entry at `size` (logical px).
     /// Drawn when the entry has no thumbnail; `None` keeps the placeholder.
     fn icon(&self, _entry: &FileEntry, _size: f32) -> Option<Pixels> {
+        None
+    }
+    /// Outlined StateZero Cloud sync-status icon for `entry`, drawn beside
+    /// its name (rows) or over its icon (grid). `None` outside the cloud
+    /// root and for hosts without cloud state.
+    fn cloud_status_icon(&self, _entry: &FileEntry, _palette: &Palette, _size: f32) -> Option<El> {
         None
     }
     /// Per-folder appearance in the icon grid.
@@ -1934,17 +1947,50 @@ fn attach_drag<S: FilesHost>(
         })
 }
 
+/// Earliest second press that counts as the slow Explorer-style rename click
+/// rather than the second half of a double click.
+pub(crate) const SLOW_CLICK_MIN: Duration = Duration::from_millis(500);
+/// Latest second press that still counts as a slow rename click; a press
+/// after this is just a fresh click on an already-selected row.
+pub(crate) const SLOW_CLICK_MAX: Duration = Duration::from_millis(3000);
+
+/// Whether a press on `path` is the slow second click an Explorer user means
+/// as "rename this": the row was already selected, the previous press hit the
+/// same row, and the gap between the presses sits past the double-click
+/// window but inside [`SLOW_CLICK_MAX`]. Single-click mode opens on the first
+/// press, so it never applies there, and only a plain (unmodified) press counts.
+pub(crate) fn slow_click_renames(
+    previous_press: Option<Instant>,
+    now: Instant,
+    was_selected: bool,
+    single_click: bool,
+    plain_press: bool,
+) -> bool {
+    if !was_selected || single_click || !plain_press {
+        return false;
+    }
+    let Some(previous) = previous_press else {
+        return false;
+    };
+    let gap = now.duration_since(previous);
+    gap > SLOW_CLICK_MIN && gap <= SLOW_CLICK_MAX
+}
+
 /// A click on the row of `path`: moves the selection, then tells the host.
 pub(crate) fn press_entry<S: FilesHost>(s: &mut S, path: &Path, tx: &mut Tx) {
     if columns::press_twice(s, s.pane_id(), tx) {
         return;
     }
     let mods = tx.mods();
+    let was_selected = {
+        let (files, entries) = s.split_mut();
+        entries.iter().any(|entry| entry.path == path) && files.selection.is_selected(path)
+    };
     let (files, entries) = s.split_mut();
     if entries.iter().any(|entry| entry.path == path) {
         files.selection.click(path, mods, entries);
     }
-    s.clicked(path, tx);
+    s.entry_pressed(path, was_selected, tx);
 }
 
 /// The key of an entry's row or tile in a virtualized listing: its path without `/`.
@@ -2626,6 +2672,45 @@ mod tests {
         assert_eq!(Density::Default.list_row(), 26.0);
         assert_eq!(Density::Cozy.list_row(), 30.0);
         assert_eq!(Density::Default.header(), 30.0);
+    }
+
+    #[test]
+    fn slow_second_click_on_a_selected_row_starts_rename() {
+        let first = Instant::now();
+        let at = |ms: u64| first + Duration::from_millis(ms);
+        // A normal double click (fast second press) opens instead.
+        assert!(!slow_click_renames(Some(first), at(300), true, false, true));
+        assert!(!slow_click_renames(Some(first), at(500), true, false, true));
+        // Past the double-click window, within reason: rename.
+        assert!(slow_click_renames(Some(first), at(501), true, false, true));
+        assert!(slow_click_renames(Some(first), at(1500), true, false, true));
+        assert!(slow_click_renames(Some(first), at(3000), true, false, true));
+        // Too long after: just a fresh click.
+        assert!(!slow_click_renames(
+            Some(first),
+            at(3001),
+            true,
+            false,
+            true
+        ));
+        // The row must already be selected (that was the first click's job).
+        assert!(!slow_click_renames(
+            Some(first),
+            at(1500),
+            false,
+            false,
+            true
+        ));
+        // No previous press on this row, single-click mode, or modified press.
+        assert!(!slow_click_renames(None, at(1500), true, false, true));
+        assert!(!slow_click_renames(Some(first), at(1500), true, true, true));
+        assert!(!slow_click_renames(
+            Some(first),
+            at(1500),
+            true,
+            false,
+            false
+        ));
     }
 
     #[test]

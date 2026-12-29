@@ -235,6 +235,9 @@ fn row_el<S: FilesHost>(s: &S, i: usize, row_h: f32) -> El {
     if flags.symlink {
         r = r.child(symlink_badge(&p).a11y_hidden());
     }
+    if let Some(badge) = s.cloud_status_icon(entry, &p, 14.0) {
+        r = r.child(badge.a11y_hidden());
+    }
     if s.files().mode != ViewMode::Columns {
         r = r.child(
             super::size_cell(s, entry, || text(format_size(entry.size)))

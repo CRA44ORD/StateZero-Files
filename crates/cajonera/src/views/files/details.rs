@@ -594,6 +594,9 @@ fn cell_el<S: FilesHost>(
             if flags.symlink {
                 name = name.child(symlink_badge(p).a11y_hidden());
             }
+            if let Some(badge) = s.cloud_status_icon(entry, p, 14.0) {
+                name = name.child(badge.a11y_hidden());
+            }
             name
         }
         "size" => super::size_cell(s, entry, || text(texts.size.clone()))

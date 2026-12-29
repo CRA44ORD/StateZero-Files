@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
+use super::cloud::CloudConfig;
 use super::context_menu::ContextMenu;
 use super::favorites::{Favorites, normalize_absolute};
 use super::home::HomeConfig;
@@ -68,6 +69,16 @@ const KNOWN_KEYS: &[(&str, &[&str])] = &[
     ("navigation", &["terminal", "click_mode"]),
     ("operations", &["confirm_trash"]),
     ("keymap", &["override"]),
+    (
+        "cloud",
+        &[
+            "root",
+            "web_base",
+            "username",
+            "app_password",
+            "icon_colors",
+        ],
+    ),
     ("favorites", &["paths"]),
     (
         "home",
@@ -426,6 +437,8 @@ pub struct Config {
     pub navigation: Navigation,
     pub operations: Operations,
     pub keymap: Keymap,
+    /// `[cloud]` StateZero Cloud (Nextcloud) folder, web host and icon colors.
+    pub cloud: CloudConfig,
 }
 
 impl Config {
@@ -566,6 +579,9 @@ impl Config {
         let keymap = section(document, "keymap", &mut issues);
         config.keymap.overrides = take_keymap(keymap, &mut issues);
 
+        let cloud = section(document, "cloud", &mut issues);
+        config.cloud = take_cloud(cloud, &mut issues);
+
         let favorites = section(document, "favorites", &mut issues);
         config.favorites = take_favorites(favorites, &mut issues);
 
@@ -615,6 +631,52 @@ impl Config {
         }
         issues
     }
+}
+
+fn take_cloud(section: Option<&Table>, issues: &mut Vec<Issue>) -> CloudConfig {
+    let mut cloud = CloudConfig::default();
+    if let Some(root) = take_string(section, "root", "cloud.root", issues)
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+    {
+        cloud.root = PathBuf::from(root);
+    }
+    if let Some(web_base) = take_string(section, "web_base", "cloud.web_base", issues)
+        .map(|s| s.trim().trim_end_matches('/').to_owned())
+        .filter(|s| !s.is_empty())
+    {
+        cloud.web_base = web_base;
+    }
+    if let Some(username) = take_string(section, "username", "cloud.username", issues) {
+        cloud.username = username.trim().to_owned();
+    }
+    if let Some(password) = take_string(section, "app_password", "cloud.app_password", issues) {
+        cloud.app_password = password;
+    }
+    match section.and_then(|table| table.get("icon_colors")) {
+        None => {}
+        Some(Value::Table(colors)) => {
+            for (path, value) in colors {
+                let hex = value
+                    .as_str()
+                    .and_then(|raw| super::sidebar::normalize_hex_color(Some(raw)));
+                match hex {
+                    Some(hex) => {
+                        cloud.icon_colors.insert(path.clone(), hex);
+                    }
+                    None => issues.push(Issue::warning(
+                        format!("cloud.icon_colors.{path}"),
+                        "expected a #RRGGBB color; ignoring it",
+                    )),
+                }
+            }
+        }
+        Some(other) => issues.push(Issue::warning(
+            "cloud.icon_colors",
+            format!("expected a table, found {}; ignoring it", describe(other)),
+        )),
+    }
+    cloud
 }
 
 fn section<'a>(document: &'a Table, name: &str, issues: &mut Vec<Issue>) -> Option<&'a Table> {

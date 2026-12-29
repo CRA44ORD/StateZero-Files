@@ -133,6 +133,96 @@ pub(super) fn menu_entry(
     }
 }
 
+/// Manual sync-icon colors offered in the StateZero Cloud submenu:
+/// (i18n key suffix, `#RRGGBB`).
+const CLOUD_ICON_COLORS: &[(&str, &str)] = &[
+    ("red", "#F43F5E"),
+    ("orange", "#F97316"),
+    ("yellow", "#EAB308"),
+    ("green", "#22C55E"),
+    ("teal", "#14B8A6"),
+    ("blue", "#3B82F6"),
+    ("purple", "#8B5CF6"),
+    ("pink", "#EC4899"),
+];
+
+/// The selection (or explicit target) restricted to the cloud root, for the
+/// cloud submenu actions.
+fn cloud_selection(s: &AppState, target: Option<&Path>) -> Vec<PathBuf> {
+    let config = super::cloud::config_of(s);
+    let paths = match target {
+        Some(path) => vec![path.to_path_buf()],
+        None => s.selection_in_order(),
+    };
+    paths
+        .into_iter()
+        .filter(|path| config.is_cloud_path(path))
+        .collect()
+}
+
+/// The "StateZero Cloud" submenu for a cloud item: open it on the web host,
+/// copy its internal link, share it, or recolor its sync-status icon.
+fn cloud_menu_entry(s: &AppState, path: &Path) -> MenuItemView {
+    let config = super::cloud::config_of(s);
+    let current = config.icon_color_for(path).map(str::to_owned);
+    let mut items = vec![
+        menu_entry(
+            "cloud-open",
+            t("cloud.open_browser"),
+            None,
+            true,
+            false,
+            false,
+            MenuCmd::CloudOpenBrowser,
+        ),
+        menu_entry(
+            "cloud-copy-link",
+            t("cloud.copy_link"),
+            None,
+            true,
+            false,
+            false,
+            MenuCmd::CloudCopyLink,
+        ),
+        menu_entry(
+            "cloud-share",
+            t("ops.share"),
+            None,
+            cfg!(windows),
+            false,
+            false,
+            MenuCmd::Share,
+        ),
+        MenuItemView::separator(),
+    ];
+    for (name, hex) in CLOUD_ICON_COLORS {
+        let checked = current.as_deref() == Some(*hex);
+        let mut item = menu_entry(
+            &format!("cloud-color-{name}"),
+            t(&format!("cloud.color.{name}")),
+            None,
+            true,
+            checked,
+            false,
+            MenuCmd::CloudSetIconColor,
+        );
+        item.color_dot = Some((*hex).to_owned());
+        item.arg = Some((*hex).to_owned());
+        items.push(item);
+    }
+    items.push(MenuItemView::separator());
+    items.push(menu_entry(
+        "cloud-reset-color",
+        t("cloud.reset_color"),
+        None,
+        current.is_some(),
+        false,
+        false,
+        MenuCmd::CloudResetIconColor,
+    ));
+    MenuItemView::new("cloud", t("cloud.menu")).submenu(MenuView { title: None, items })
+}
+
 /// The entries for the active pane's current selection and clipboard.
 /// With no selection this is the background menu (pane actions only);
 /// with a selection it is the element menu (selection actions first).
@@ -356,6 +446,12 @@ pub(super) fn context_menu_model(s: &AppState) -> MenuView {
             MenuCmd::Share,
         ),
     ];
+    if let Some(cloud_path) = cursor
+        .as_deref()
+        .filter(|path| super::cloud::config_of(s).is_cloud_path(path))
+    {
+        items.push(cloud_menu_entry(s, cloud_path));
+    }
     if s.kdeconnect_available {
         let has_sendable_file = !super::kdeconnect::sendable_paths(s, None).is_empty();
         items.push(menu_entry(
@@ -722,6 +818,27 @@ pub(super) fn run_menu_cmd_on(
             {
                 s.push_toast(ToastLevel::Warning, t("ops.share_unavailable"));
             }
+        }
+        MenuCmd::CloudOpenBrowser | MenuCmd::CloudCopyLink => {
+            let path = target.map(Path::to_path_buf).or_else(|| cursor_path(s));
+            if let Some(path) = path {
+                let kind = if cmd == MenuCmd::CloudOpenBrowser {
+                    super::cloud::CloudJobKind::OpenBrowser
+                } else {
+                    super::cloud::CloudJobKind::CopyLink
+                };
+                super::cloud::start_link_job(s, kind, path);
+            }
+        }
+        MenuCmd::CloudSetIconColor => {
+            if let Some(hex) = arg {
+                let paths = cloud_selection(s, target);
+                super::cloud::set_icon_color(s, &paths, Some(hex));
+            }
+        }
+        MenuCmd::CloudResetIconColor => {
+            let paths = cloud_selection(s, target);
+            super::cloud::set_icon_color(s, &paths, None);
         }
         MenuCmd::SendViaKdeConnect => {
             let paths = super::kdeconnect::sendable_paths(s, target);
@@ -1321,7 +1438,7 @@ pub(super) fn open_in_new_tab(s: &mut AppState, path: PathBuf) {
     s.activate_visible_panes();
 }
 
-pub(super) fn open_rename_dialog(s: &mut AppState, tx: &mut Tx) {
+pub(crate) fn open_rename_dialog(s: &mut AppState, tx: &mut Tx) {
     let Some(entry) = s.selected_entry() else {
         s.set_status(t("ops.rename_multi"));
         return;
@@ -2213,4 +2330,53 @@ pub(crate) fn activate_pane(state: &mut AppState, id: u32) {
     }
     state.mark_session_dirty();
     state.sync_shell();
+}
+
+#[cfg(test)]
+mod cloud_menu_tests {
+    use super::*;
+    use cajonera_core::config::ConfigFile;
+
+    #[test]
+    fn cloud_submenu_offers_browser_link_share_and_colors() {
+        let mut s = AppState::default();
+        let root = std::env::temp_dir().join(format!("cajonera-cloud-menu-{}", std::process::id()));
+        let path = root.join("StateZero").join("logo.png");
+        s.config = Some(ConfigFile::load(root.join("config.toml")));
+        if let Some(file) = s.config.as_mut() {
+            file.config_mut().cloud.root = root.clone();
+            assert!(
+                file.config_mut()
+                    .cloud
+                    .set_icon_color(&path, Some("#22C55E"))
+            );
+        }
+
+        let entry = cloud_menu_entry(&s, &path);
+        let submenu = entry.submenu.expect("cloud entry must open a submenu");
+        let keys: Vec<&str> = submenu.items.iter().map(|item| item.key.as_str()).collect();
+        assert!(keys.contains(&"cloud-open"));
+        assert!(keys.contains(&"cloud-copy-link"));
+        assert!(keys.contains(&"cloud-share"));
+        assert!(keys.contains(&"cloud-color-green"));
+        assert!(keys.contains(&"cloud-reset-color"));
+
+        let green = submenu
+            .items
+            .iter()
+            .find(|item| item.key == "cloud-color-green")
+            .unwrap();
+        assert!(green.checked, "the configured color starts checked");
+        assert_eq!(green.action, MenuCmd::CloudSetIconColor);
+        assert_eq!(green.arg.as_deref(), Some("#22C55E"));
+        assert_eq!(green.color_dot.as_deref(), Some("#22C55E"));
+
+        let reset = submenu
+            .items
+            .iter()
+            .find(|item| item.key == "cloud-reset-color")
+            .unwrap();
+        assert!(reset.enabled);
+        assert_eq!(reset.action, MenuCmd::CloudResetIconColor);
+    }
 }

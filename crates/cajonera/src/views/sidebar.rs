@@ -1,6 +1,7 @@
 //! The sidebar: collapsible user-defined folder sections (including the default
 //! Favorites section with a star icon), Devices, Free Up Space, and Trash.
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use cajonera_core::config::sidebar::SidebarDensity;
@@ -90,6 +91,15 @@ pub struct SidebarRowView {
     pub capacity_ratio: Option<f32>,
     /// When `show_hidden_devices` is enabled and a device is hidden, render slightly dimmed.
     pub hidden_dimmed: bool,
+    /// Tree depth under a pinned folder (0 = the pinned folder itself).
+    pub depth: u32,
+    /// Whether this folder row is expanded to show its subfolders.
+    pub expanded: bool,
+    /// Whether this folder row has subfolders and offers an expand chevron.
+    pub expandable: bool,
+    /// A subfolder row inside an expanded pinned folder (not itself pinned):
+    /// navigates like a pinned row but carries no pin/drag/section actions.
+    pub tree_child: bool,
 }
 
 /// A collapsible group of rows.
@@ -178,6 +188,12 @@ pub struct SidebarView {
     pub top_order: Vec<String>,
     /// Ordered view ids docked in the bottom fixed panel.
     pub bottom_order: Vec<String>,
+    /// Pinned-folder paths (display strings) currently expanded in the tree.
+    pub expanded_folders: HashSet<String>,
+    /// Subfolder paths cached per expanded folder path, taken when the folder
+    /// was expanded (or last rebuilt); a rebuilt section re-reads only the
+    /// expanded folders, never the whole tree.
+    pub folder_children: HashMap<String, Vec<PathBuf>>,
 }
 
 impl Default for SidebarView {
@@ -203,6 +219,8 @@ impl Default for SidebarView {
             show_dividers: false,
             top_order: Vec::new(),
             bottom_order: vec!["clean".into(), "trash".into()],
+            expanded_folders: HashSet::new(),
+            folder_children: HashMap::new(),
         }
     }
 }
@@ -1189,7 +1207,12 @@ fn row_view(
     let in_bookmarks = section_id == crate::views::shell::bookmarks::SECTION_ID;
     let in_tags = section_id == cajonera_core::config::sidebar::TAGS_SECTION_ID;
     let in_recents = section_id == cajonera_core::config::sidebar::RECENTS_SECTION_ID;
-    let custom_raw = sidebar_sections::raw_id(section_id).map(str::to_owned);
+    let pinned_folder = sidebar_sections::raw_id(section_id).is_some();
+    let custom_raw = if r.tree_child {
+        None
+    } else {
+        sidebar_sections::raw_id(section_id).map(str::to_owned)
+    };
     let pinnable = custom_raw.is_some();
     let pinned_path = pinnable.then(|| PathBuf::from(&r.id));
     let folder_drop = pinnable
@@ -1227,7 +1250,7 @@ fn row_view(
     } else if utility {
         metrics::SIDEBAR_PADDING
     } else {
-        metrics::SIDEBAR_PADDING + 8.0
+        metrics::SIDEBAR_PADDING + 8.0 + r.depth as f32 * 14.0
     };
     let mut line = row()
         .key(row_key.clone())
@@ -1329,6 +1352,46 @@ fn row_view(
                     rune::Color::TRANSPARENT
                 }),
         );
+    }
+    if pinned_folder && !icons_only {
+        if r.expandable {
+            let expand_path = PathBuf::from(&r.id);
+            let expand_label = i18n::t_args(
+                if r.expanded {
+                    "sidebar.collapse_folder"
+                } else {
+                    "sidebar.expand_folder"
+                },
+                &[("name", r.label.clone())],
+            );
+            line = line.child(
+                row()
+                    .size(16.0, 16.0)
+                    .center()
+                    .radius(theme::RADIUS_XS)
+                    .role("button")
+                    .label(expand_label.clone())
+                    .help(expand_label)
+                    .hover_fill(p.surface_active.ink())
+                    .cursor(rune::Cursor::Pointer)
+                    .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                        tx.instant();
+                        sidebar_sections::toggle_folder_expanded(s, &expand_path);
+                    })
+                    .child(super::glyph(
+                        if r.expanded {
+                            &icons::CHEVRON_DOWN
+                        } else {
+                            &icons::CHEVRON_RIGHT
+                        },
+                        12.0,
+                        p.text_muted.ink(),
+                    )),
+            );
+        } else {
+            // Keep folder icons aligned across expandable and leaf rows.
+            line = line.child(el().size(16.0, 16.0));
+        }
     }
     line = if let Some(RowIcon(pixels)) = &r.custom_icon {
         line.child(

@@ -14,6 +14,7 @@
 //! use tempfile roots and never touch the real home directory.
 
 mod atomic;
+pub mod cloud;
 pub mod context_menu;
 pub mod favorites;
 pub mod home;
@@ -28,6 +29,7 @@ mod store;
 pub mod toolbar;
 
 pub use atomic::{PersistError, atomic_write};
+pub use cloud::CloudConfig;
 pub use context_menu::ContextMenu;
 pub use favorites::Favorites;
 pub use home::{HomeConfig, Pin};

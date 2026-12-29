@@ -1070,14 +1070,136 @@ pub(crate) fn apply_section_order(s: &mut AppState) {
     s.shell.sidebar.sections = ordered;
 }
 
+/// Immediate subfolders of `path`, sorted by folder name. Hidden folders are
+/// skipped unless `show_hidden`. A folder that cannot be read has none.
+pub(crate) fn subfolders_of(path: &Path, show_hidden: bool) -> Vec<PathBuf> {
+    let hidden = |entry: &std::fs::DirEntry| entry.file_name().to_string_lossy().starts_with('.');
+    let Ok(read) = std::fs::read_dir(path) else {
+        return Vec::new();
+    };
+    let mut folders: Vec<PathBuf> = read
+        .flatten()
+        .filter(|entry| show_hidden || !hidden(entry))
+        .filter(|entry| entry.path().is_dir())
+        .map(|entry| entry.path())
+        .collect();
+    folders.sort_by(|a, b| {
+        let name = |p: &Path| {
+            p.file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().to_lowercase())
+        };
+        name(a).cmp(&name(b))
+    });
+    folders
+}
+
+/// Whether `path` has at least one subfolder (stops at the first hit, so a
+/// rebuild only pays for the head of each pinned folder's listing).
+fn has_subfolders(path: &Path, show_hidden: bool) -> bool {
+    let Ok(read) = std::fs::read_dir(path) else {
+        return false;
+    };
+    read.flatten().any(|entry| {
+        (show_hidden || !entry.file_name().to_string_lossy().starts_with('.'))
+            && entry.path().is_dir()
+    })
+}
+
+/// Expand or collapse the subfolder tree under a pinned folder row, then
+/// rebuild the sections so the new rows (or their removal) show at once.
+pub(crate) fn toggle_folder_expanded(s: &mut AppState, path: &Path) {
+    let key = path.display().to_string();
+    if s.shell.sidebar.expanded_folders.remove(&key) {
+        // Collapsing: drop the cached children so a later expand re-reads.
+        s.shell.sidebar.folder_children.remove(&key);
+    } else {
+        let children = subfolders_of(path, s.show_hidden);
+        s.shell.sidebar.expanded_folders.insert(key.clone());
+        s.shell.sidebar.folder_children.insert(key, children);
+    }
+    rebuild_sections(s);
+}
+
+/// Fill the children cache for every expanded folder that has none yet
+/// (e.g. state restored without a toggle), reading each folder once.
+fn refresh_expanded_cache(s: &mut AppState) {
+    let missing: Vec<String> = s
+        .shell
+        .sidebar
+        .expanded_folders
+        .iter()
+        .filter(|key| !s.shell.sidebar.folder_children.contains_key(*key))
+        .cloned()
+        .collect();
+    for key in missing {
+        let children = subfolders_of(Path::new(&key), s.show_hidden);
+        s.shell.sidebar.folder_children.insert(key, children);
+    }
+}
+
+/// Append `row` and, when it is expanded, its cached subfolder tree below it.
+fn expand_rows_into(
+    out: &mut Vec<sidebar::SidebarRowView>,
+    row: sidebar::SidebarRowView,
+    view: &sidebar::SidebarView,
+    show_hidden: bool,
+) {
+    let key = row.id.clone();
+    let path = PathBuf::from(&row.id);
+    let children = view.folder_children.get(&key);
+    let expandable = match children {
+        Some(children) => !children.is_empty(),
+        None => has_subfolders(&path, show_hidden),
+    };
+    let expanded = expandable && view.expanded_folders.contains(&key);
+    let depth = row.depth;
+    out.push(sidebar::SidebarRowView {
+        expandable,
+        expanded,
+        ..row
+    });
+    if expanded && let Some(children) = children {
+        for child in children {
+            let label = child
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| child.display().to_string());
+            expand_rows_into(
+                out,
+                sidebar::SidebarRowView {
+                    id: child.display().to_string(),
+                    label,
+                    glyph: SidebarGlyph::Folder,
+                    tooltip: Some(child.display().to_string()),
+                    depth: depth + 1,
+                    tree_child: true,
+                    ..sidebar::SidebarRowView::default()
+                },
+                view,
+                show_hidden,
+            );
+        }
+    }
+}
+
+/// Insert the expanded subfolder trees under their pinned folder rows.
+fn expanded_rows(s: &AppState, rows: Vec<sidebar::SidebarRowView>) -> Vec<sidebar::SidebarRowView> {
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        expand_rows_into(&mut out, row, &s.shell.sidebar, s.show_hidden);
+    }
+    out
+}
+
 /// Rebuild all pinned folder sections (including Favorites) and apply unified ordering,
 /// built-in icons, visibility, and colors.
 pub(crate) fn rebuild_sections(s: &mut AppState) {
+    refresh_expanded_cache(s);
     let configured = sections_of(s);
     let mut custom_views: Vec<sidebar::SidebarSectionView> = configured
         .into_iter()
         .map(|sec| {
-            let mut rows = folder_rows_with_aliases(s, &sec.paths);
+            let mut rows = expanded_rows(s, folder_rows_with_aliases(s, &sec.paths));
             apply_custom_icons(s, &mut rows);
             sidebar::SidebarSectionView {
                 id: view_id(&sec.id),
@@ -1594,6 +1716,42 @@ mod tests {
         });
         ensure_defaults_and_rebuild(&mut s);
         s
+    }
+
+    #[test]
+    fn expanded_favorite_lists_its_subfolders_as_tree_children() {
+        let root = temp_root("tree");
+        let parent = root.join("Proj");
+        fs::create_dir_all(parent.join("Alpha/Inner")).unwrap();
+        fs::create_dir_all(parent.join("Beta")).unwrap();
+        fs::write(parent.join("notes.txt"), b"x").unwrap();
+
+        let mut s = state_with_config(&root);
+        let key = parent.display().to_string();
+        s.shell.sidebar.expanded_folders.insert(key.clone());
+        s.shell
+            .sidebar
+            .folder_children
+            .insert(key.clone(), subfolders_of(&parent, false));
+
+        let rows = expanded_rows(&s, folder_rows(std::slice::from_ref(&parent)));
+        let labels: Vec<&str> = rows.iter().map(|row| row.label.as_str()).collect();
+        assert_eq!(labels, ["Proj", "Alpha", "Beta"]);
+        assert!(
+            rows[0].expandable && rows[0].expanded && rows[0].depth == 0 && !rows[0].tree_child
+        );
+        assert!(
+            rows[1].tree_child && rows[1].depth == 1 && rows[1].expandable && !rows[1].expanded
+        );
+        assert!(rows[2].tree_child && rows[2].depth == 1 && !rows[2].expandable);
+
+        // Collapsing drops the children rows (and the cache) again.
+        toggle_folder_expanded(&mut s, &parent);
+        assert!(!s.shell.sidebar.expanded_folders.contains(&key));
+        let rows = expanded_rows(&s, folder_rows(std::slice::from_ref(&parent)));
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].expandable && !rows[0].expanded);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

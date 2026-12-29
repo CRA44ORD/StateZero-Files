@@ -105,6 +105,14 @@ pub enum MenuCmd {
     Rename,
     /// Open the system share sheet for the selected files (Windows).
     Share,
+    /// Open the selected cloud item on the StateZero Cloud web host.
+    CloudOpenBrowser,
+    /// Copy the selected cloud item's web link to the clipboard.
+    CloudCopyLink,
+    /// Set the manual sync-icon color of the selection from the item argument.
+    CloudSetIconColor,
+    /// Clear the manual sync-icon color of the selection.
+    CloudResetIconColor,
     /// Query reachable KDE Connect devices and pick a destination for selected files.
     SendViaKdeConnect,
     /// Send the pending file selection to the KDE Connect device identified by `arg`.
@@ -919,6 +927,7 @@ mod actions;
 pub(crate) mod bookmarks;
 pub(crate) mod cascade;
 pub mod clean;
+pub(crate) mod cloud;
 mod command_bar;
 pub(crate) mod devices;
 mod drawer;
@@ -955,6 +964,7 @@ pub(crate) fn discover_sidebar() -> sidebar::SidebarView {
 use self::path::{folder_label, path_segments};
 pub(crate) use keys::{
     activate_pane, focus_file_view, focus_new_tab, open_context_menu, open_folder_view_menu,
+    open_rename_dialog,
 };
 pub use keys::{close_breadcrumb_overflow, close_overflow};
 pub(crate) use layout::pane_drag_source;

@@ -449,6 +449,9 @@ fn side_row<S: FilesHost>(s: &S, pane: u32, entry: &FileEntry, open: bool, row_h
     if flags.symlink {
         line = line.child(super::symlink_badge(&p).a11y_hidden());
     }
+    if let Some(badge) = s.cloud_status_icon(entry, &p, 14.0) {
+        line = line.child(badge.a11y_hidden());
+    }
     if is_dir {
         line = line.child(chevron(&p));
     }

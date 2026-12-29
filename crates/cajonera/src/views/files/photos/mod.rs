@@ -839,13 +839,8 @@ fn photo_tile<S: FilesHost>(
         .checked(f.selected)
         .position_in_set(position.0, position.1)
         .on_press(move |s: &mut S, tx: &mut Tx| {
-            let mods = tx.mods();
             s.focus_pane(pane, tx);
-            let (files, entries) = s.split_mut();
-            if entries.iter().any(|e| e.path == click_path) {
-                files.selection.click(&click_path, mods, entries);
-            }
-            s.clicked(&click_path, tx);
+            super::press_entry(s, &click_path, tx);
             tx.focus(root_key(pane), false);
         })
         .on_double_press(move |s: &mut S, tx: &mut Tx| {

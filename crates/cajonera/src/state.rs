@@ -431,6 +431,13 @@ pub struct AppState {
     /// Row clicked in a pane that then took the keyboard: a second click on it
     /// completes the double click the view swap would otherwise split.
     pub inactive_click: Option<(PaneId, PathBuf, std::time::Instant)>,
+    /// Last plain press on a file row, for the Explorer-style slow second
+    /// click that starts a rename instead of opening the entry.
+    pub last_entry_press: Option<(PathBuf, std::time::Instant)>,
+    /// StateZero Cloud sync presentation (status icons + link jobs).
+    pub cloud_sync: crate::views::shell::cloud::CloudSync,
+    pub cloud_job: Option<rune::task::Reply<String>>,
+    pub cloud_job_kind: crate::views::shell::cloud::CloudJobKind,
     /// Custom folder icons decoded off the UI thread.
     pub folder_icons: crate::views::shell::icon_overrides::FolderIcons,
     pub folder_icon_job:
@@ -587,6 +594,11 @@ pub struct AppState {
     pub tint_hex_edit: rune::TextEdit,
     /// Draft terminal command in the Settings window. Empty means automatic.
     pub terminal_edit: rune::TextEdit,
+    /// Draft StateZero Cloud fields in the Settings window.
+    pub cloud_root_edit: rune::TextEdit,
+    pub cloud_web_edit: rune::TextEdit,
+    pub cloud_user_edit: rune::TextEdit,
+    pub cloud_pass_edit: rune::TextEdit,
     /// Active keyboard shortcuts resolved from `config.toml` + defaults.
     pub keymap: cajonera_core::config::ResolvedKeymap,
     /// Search/filter query in the Shortcuts view.
@@ -3608,6 +3620,23 @@ impl FilesHost for AppState {
         crate::views::shell::rename_editor(self, path)
     }
 
+    fn cloud_status_icon(
+        &self,
+        entry: &cajonera_core::FileEntry,
+        palette: &crate::theme::Palette,
+        size: f32,
+    ) -> Option<rune::El> {
+        let fallback;
+        let config = match self.config.as_ref() {
+            Some(file) => &file.config().cloud,
+            None => {
+                fallback = cajonera_core::config::CloudConfig::default();
+                &fallback
+            }
+        };
+        crate::views::shell::cloud::status_icon(&self.cloud_sync, config, entry, palette, size)
+    }
+
     fn entry_tag_colors(&self, path: &Path) -> Vec<crate::theme::Color> {
         self.tags
             .library
@@ -3664,6 +3693,28 @@ impl FilesHost for AppState {
 
     fn single_click(&self) -> bool {
         AppState::single_click(self)
+    }
+
+    fn entry_pressed(&mut self, path: &Path, was_selected: bool, tx: &mut Tx) {
+        let now = std::time::Instant::now();
+        let previous = self
+            .last_entry_press
+            .replace((path.to_path_buf(), now))
+            .filter(|(pressed, _)| pressed == path)
+            .map(|(_, at)| at);
+        if crate::views::files::slow_click_renames(
+            previous,
+            now,
+            was_selected,
+            self.single_click(),
+            tx.mods() == rune::Mods::NONE,
+        ) {
+            // The selection already holds exactly this entry (the press kept
+            // it), so the rename dialog opens on it like F2 would.
+            crate::views::shell::open_rename_dialog(self, tx);
+            return;
+        }
+        self.clicked(path, tx);
     }
 
     fn clicked(&mut self, path: &Path, tx: &mut Tx) {

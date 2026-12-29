@@ -1338,7 +1338,7 @@ fn tile<S: FilesHost>(s: &S, i: usize, cell: f32, label_w: f32, count: usize) ->
     // Folders report their whole tile rect as the cascade anchor (the panel
     // opens beside the tile, never over it); on_layout survives the virtual
     // grid's key remapping, unlike anchored_fit key lookup.
-    let icon = if is_dir && !has_custom_folder_icon {
+    let mut icon = if is_dir && !has_custom_folder_icon {
         let style = s.folder_style(&entry.path);
         let flap_state = if flags.drag_over {
             FolderFlapState::DropTarget
@@ -1382,6 +1382,9 @@ fn tile<S: FilesHost>(s: &S, i: usize, cell: f32, label_w: f32, count: usize) ->
     } else {
         listing_icon(s, entry, icon_size).a11y_hidden()
     };
+    if let Some(badge) = s.cloud_status_icon(entry, &p, 16.0) {
+        icon = icon.child(badge.pin(None, None, Some(2.0), Some(2.0)).a11y_hidden());
+    }
     let editor = s.rename_editor(&entry.path);
     let mut tile = col()
         .key(format!("grid/{}", entry.path.display()))
@@ -1461,12 +1464,7 @@ fn tile<S: FilesHost>(s: &S, i: usize, cell: f32, label_w: f32, count: usize) ->
     let row_path = entry.path.clone();
     tile = tile
         .on_press(move |s: &mut S, tx: &mut Tx| {
-            let mods = tx.mods();
-            let (files, entries) = s.split_mut();
-            if entries.iter().any(|e| e.path == press_path) {
-                files.selection.click(&press_path, mods, entries);
-            }
-            s.clicked(&press_path, tx);
+            super::press_entry(s, &press_path, tx);
         })
         .on_double_press(move |s: &mut S, tx: &mut Tx| {
             if !s.single_click() {

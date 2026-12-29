@@ -361,6 +361,10 @@ fn open_at(s: &mut AppState, settings: bool, initial_tab: SettingsTab) {
         s.tint_hex_edit = rune::TextEdit::new(initial_tint);
         let terminal = config.navigation.terminal_command().unwrap_or_default();
         s.terminal_edit = rune::TextEdit::new(terminal.to_owned());
+        s.cloud_root_edit = rune::TextEdit::new(config.cloud.root.display().to_string());
+        s.cloud_web_edit = rune::TextEdit::new(config.cloud.web_base.clone());
+        s.cloud_user_edit = rune::TextEdit::new(config.cloud.username.clone());
+        s.cloud_pass_edit = rune::TextEdit::new(config.cloud.app_password.clone());
         s.terminal_detect_job = None;
         Panel::Settings {
             config: Box::new(config),
@@ -637,6 +641,29 @@ fn sync_terminal_draft(s: &mut AppState) {
     }
 }
 
+/// Copy the StateZero Cloud fields to the draft. Empty root/web fall back to
+/// the defaults (`C:\StateZero` and `cloud.statezero.co`).
+fn sync_cloud_draft(s: &mut AppState) {
+    let root_text = s.cloud_root_edit.text.trim();
+    let root = if root_text.is_empty() {
+        cajonera_core::config::cloud::default_root()
+    } else {
+        std::path::PathBuf::from(root_text)
+    };
+    let web_text = s.cloud_web_edit.text.trim().trim_end_matches('/');
+    let web_base = if web_text.is_empty() {
+        cajonera_core::config::cloud::DEFAULT_WEB_BASE.to_owned()
+    } else {
+        web_text.to_owned()
+    };
+    if let Some(Panel::Settings { config: d, .. }) = &mut s.shell.overlays.preferences {
+        d.cloud.root = root;
+        d.cloud.web_base = web_base;
+        d.cloud.username = s.cloud_user_edit.text.trim().to_owned();
+        d.cloud.app_password = s.cloud_pass_edit.text.clone();
+    }
+}
+
 /// Look for the terminal that automatic detection would use, off the UI thread.
 fn detect_terminal(s: &mut AppState) {
     if s.terminal_detect_job.is_some() {
@@ -704,6 +731,88 @@ fn terminal_row(s: &AppState, look: rune_settings::Look, p: &theme::Palette) -> 
         .h(28.0)
         .on_press(|s: &mut AppState| detect_terminal(s));
     look.row(&title, row().gap(8.0).center_y().child(field).child(detect))
+}
+
+/// One StateZero Cloud text field row, drafted into `config.cloud` on change.
+#[allow(clippy::too_many_arguments)]
+fn cloud_text_row(
+    s: &AppState,
+    look: rune_settings::Look,
+    p: &theme::Palette,
+    label: &str,
+    key: &str,
+    get: fn(&AppState) -> &rune::TextEdit,
+    set: fn(&mut AppState) -> &mut rune::TextEdit,
+) -> El {
+    let field = row()
+        .w(280.0)
+        .h(28.0)
+        .px(8.0)
+        .center_y()
+        .radius(theme::RADIUS_SM)
+        .fill(p.surface_inset.ink())
+        .border(1.0, look.border)
+        .child(
+            rune::text_input(get(s), TYPE_MONO.rune())
+                .key(key.to_owned())
+                .label(label.to_owned())
+                .single_line()
+                .w_full()
+                .h(18.0)
+                .pt(1.0)
+                .color(look.text)
+                .on_edit(set)
+                .on_input_change(|s: &mut AppState, _| sync_cloud_draft(s)),
+        );
+    look.row(label, field)
+}
+
+/// The StateZero Cloud group: the synced folder, the web host labels are
+/// resolved against, and the optional Nextcloud app password used to look
+/// up file ids for browser links.
+fn cloud_group(s: &AppState, look: rune_settings::Look, p: &theme::Palette) -> El {
+    look.group(&t("settings.cloud"))
+        .key("preferences/files/cloud")
+        .py(4.)
+        .child(cloud_text_row(
+            s,
+            look,
+            p,
+            &t("settings.cloud.root"),
+            "settings.cloud.root",
+            |s| &s.cloud_root_edit,
+            |s| &mut s.cloud_root_edit,
+        ))
+        .child(rune_settings::divider(look.border))
+        .child(cloud_text_row(
+            s,
+            look,
+            p,
+            &t("settings.cloud.web_base"),
+            "settings.cloud.web_base",
+            |s| &s.cloud_web_edit,
+            |s| &mut s.cloud_web_edit,
+        ))
+        .child(rune_settings::divider(look.border))
+        .child(cloud_text_row(
+            s,
+            look,
+            p,
+            &t("settings.cloud.username"),
+            "settings.cloud.username",
+            |s| &s.cloud_user_edit,
+            |s| &mut s.cloud_user_edit,
+        ))
+        .child(rune_settings::divider(look.border))
+        .child(cloud_text_row(
+            s,
+            look,
+            p,
+            &t("settings.cloud.app_password"),
+            "settings.cloud.app_password",
+            |s| &s.cloud_pass_edit,
+            |s| &mut s.cloud_pass_edit,
+        ))
 }
 
 /// How many folders keep a view of their own, and the button that forgets them all. It acts
@@ -2609,6 +2718,7 @@ pub(super) fn view(s: &AppState, a: theme::Appearance) -> El {
                         .gap(14.)
                         .child(views_group)
                         .child(behavior_group)
+                        .child(cloud_group(s, look, &p))
                 }
                 SettingsTab::Tags => tags_settings_body(s, c, look, &p),
                 SettingsTab::Shortcuts => {
