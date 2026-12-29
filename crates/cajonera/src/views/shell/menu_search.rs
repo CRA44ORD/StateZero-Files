@@ -742,7 +742,18 @@ pub(super) fn in_window(
         appearance,
         bind_window_field,
         |el| el.on_press(|s: &mut AppState, tx: &mut Tx| close(s, tx)),
-        |index, el| el.on_press(move |s: &mut AppState, tx: &mut Tx| run(s, index, tx)),
+        |index, el| {
+            // Resting on an entry drives submenu hover timing, like the
+            // native popup tree; a press runs (or opens the submenu) as before.
+            let el = if menu.has_submenus() {
+                el.on_hover_change(move |s: &mut AppState, over, tx: &mut Tx| {
+                    super::submenu::hover(s, index, over, tx);
+                })
+            } else {
+                el
+            };
+            el.on_press(move |s: &mut AppState, tx: &mut Tx| run(s, index, tx))
+        },
         |index, el| el.on_press(move |s: &mut AppState, tx: &mut Tx| toggle_pin(s, index, tx)),
     )
     .size(width, height)

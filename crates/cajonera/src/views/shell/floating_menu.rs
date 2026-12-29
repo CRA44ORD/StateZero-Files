@@ -364,10 +364,31 @@ fn search_popup_tree(menu: &MenuView, search: &MenuSearch, appearance: theme::Ap
         },
         |outside| outside.on_press(|_: &mut MenuPopup, tx: &mut Tx| tx.close_window()),
         |index, row| {
-            row.on_press(move |s: &mut MenuPopup, tx: &mut Tx| {
-                s.emit(PICK, index);
-                tx.close_window();
-            })
+            // A submenu's entry opens beside the menu instead of picking and
+            // closing this popup, and resting on entries drives its hover
+            // timing exactly like the plain popup tree does.
+            let has_submenus = menu.has_submenus();
+            let row = if has_submenus {
+                row.on_hover_change(move |s: &mut MenuPopup, over, _: &mut Tx| {
+                    s.emit(if over { HOVER } else { LEAVE }, index);
+                })
+            } else {
+                row
+            };
+            if menu
+                .items
+                .get(index)
+                .is_some_and(|item| item.submenu.is_some())
+            {
+                row.on_press(move |s: &mut MenuPopup, _: &mut Tx| {
+                    s.emit(OPEN, index);
+                })
+            } else {
+                row.on_press(move |s: &mut MenuPopup, tx: &mut Tx| {
+                    s.emit(PICK, index);
+                    tx.close_window();
+                })
+            }
         },
         |index, pin| pin.on_press(move |s: &mut MenuPopup, _: &mut Tx| s.emit(PIN, index)),
     )
@@ -402,8 +423,18 @@ fn popup_key(s: &mut MenuPopup, ev: &KeyEvent, tx: &mut Tx) -> bool {
     *changed.borrow_mut() = Some(search.as_ref().clone());
     match action {
         Action::Run(index) => {
-            s.emit(PICK, index);
-            tx.close_window();
+            // Enter on a submenu's entry opens it beside the menu; the popup
+            // stays up (and audible to hover) instead of closing on the pick.
+            if menu
+                .items
+                .get(index)
+                .is_some_and(|item| item.submenu.is_some())
+            {
+                s.emit(OPEN, index);
+            } else {
+                s.emit(PICK, index);
+                tx.close_window();
+            }
         }
         Action::Close => tx.close_window(),
         Action::TogglePin(index) => s.emit(PIN, index),
@@ -1365,5 +1396,52 @@ mod tests {
             changed.take().map(|heard| heard.stamp()),
             Some(search.stamp())
         );
+    }
+
+    #[test]
+    fn search_popup_hovers_and_opens_submenu_entries() {
+        let submenu = MenuView {
+            title: None,
+            items: vec![MenuItemView::new("one", "One")],
+        };
+        let menu = MenuView {
+            title: None,
+            items: vec![
+                MenuItemView::new("plain", "Plain"),
+                MenuItemView::new("cloud", "StateZero Cloud").submenu(submenu),
+            ],
+        };
+        let search = MenuSearch::new(&menu, Some(Vec::new()), true);
+        let size = menu_search::frame_size(&menu, &search);
+        let popup = MenuPopup {
+            kind: PopupKind::Search {
+                menu,
+                search: Box::new(search),
+                changed: Outbox::default(),
+            },
+            appearance: theme::Appearance::Light,
+            opaque: false,
+            sender: None,
+        };
+        let mut rt = rune::Runtime::new(popup, popup_view, size, rune::Env::new(false, 1.0));
+        let _ = rt.frame(0.0);
+        let (core, mut driver) = rt.split_mut();
+        assert!(core.focus_autofocus(&mut driver), "the field gets the keys");
+        let _ = rt.frame(0.0);
+
+        // Resting on the submenu's entry reports the hover the window needs
+        // to start its open timer.
+        assert!(point_at(&mut rt, "menu/cloud").contains(&(HOVER.to_owned(), 1)));
+
+        // Pressing it asks for the submenu to open; it must not pick (which
+        // would close the popup before the submenu can appear).
+        HEARD.take();
+        let (x, y) = rt.find("menu/cloud").expect("cloud entry on screen");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        let _ = rt.frame(0.0);
+        let heard = HEARD.take();
+        assert!(heard.contains(&(OPEN.to_owned(), 1)), "{heard:?}");
+        assert!(!heard.contains(&(PICK.to_owned(), 1)), "{heard:?}");
     }
 }
