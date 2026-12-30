@@ -96,6 +96,15 @@ Root: HKCU; Subkey: "Software\Classes\Directory\shell\cajonera\command"; ValueTy
 Root: HKCU; Subkey: "Software\Classes\Drive\shell\cajonera"; ValueType: string; ValueName: ""; ValueData: "{cm:OpenWithCajonera}"; Tasks: defaultfilemanager; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\Drive\shell\cajonera"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#AppExeName}"",0"; Tasks: defaultfilemanager
 Root: HKCU; Subkey: "Software\Classes\Drive\shell\cajonera\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" ""%1"""; Tasks: defaultfilemanager
+; Right-clicking empty space (the desktop itself, or inside an Explorer
+; folder) offers StateZero Files for that folder. %V is the background
+; folder the menu was invoked on; the app opens there.
+Root: HKCU; Subkey: "Software\Classes\DesktopBackground\Shell\StateZeroFiles"; ValueType: string; ValueName: ""; ValueData: "Open in StateZero Files"; Tasks: defaultfilemanager; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\DesktopBackground\Shell\StateZeroFiles"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#AppExeName}"",0"; Tasks: defaultfilemanager
+Root: HKCU; Subkey: "Software\Classes\DesktopBackground\Shell\StateZeroFiles\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" ""%V"""; Tasks: defaultfilemanager
+Root: HKCU; Subkey: "Software\Classes\Directory\Background\Shell\StateZeroFiles"; ValueType: string; ValueName: ""; ValueData: "Open in StateZero Files"; Tasks: defaultfilemanager; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\Directory\Background\Shell\StateZeroFiles"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#AppExeName}"",0"; Tasks: defaultfilemanager
+Root: HKCU; Subkey: "Software\Classes\Directory\Background\Shell\StateZeroFiles\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" ""%V"""; Tasks: defaultfilemanager
 
 [Files]
 Source: "..\target\release\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion
@@ -123,16 +132,16 @@ Name: "{group}\{cm:UninstallProgram,{#AppName}}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
 
 [CustomMessages]
-english.RunOpenApp=Open Cajonera
-spanish.RunOpenApp=Abrir Cajonera
-french.RunOpenApp=Ouvrir Cajonera
-german.RunOpenApp=Cajonera öffnen
-italian.RunOpenApp=Apri Cajonera
-brazilianportuguese.RunOpenApp=Abrir o Cajonera
-chinesesimplified.RunOpenApp=打开 Cajonera
-chinesetraditional.RunOpenApp=開啟 Cajonera
-japanese.RunOpenApp=Cajonera を開く
-korean.RunOpenApp=Cajonera 열기
+english.RunOpenApp=Open StateZero Files
+spanish.RunOpenApp=Abrir StateZero Files
+french.RunOpenApp=Ouvrir StateZero Files
+german.RunOpenApp=StateZero Files öffnen
+italian.RunOpenApp=Apri StateZero Files
+brazilianportuguese.RunOpenApp=Abrir o StateZero Files
+chinesesimplified.RunOpenApp=打开 StateZero Files
+chinesetraditional.RunOpenApp=開啟 StateZero Files
+japanese.RunOpenApp=StateZero Files を開く
+korean.RunOpenApp=StateZero Files 열기
 
 english.SystemIntegration=System integration:
 spanish.SystemIntegration=Integración del sistema:
@@ -145,27 +154,27 @@ chinesetraditional.SystemIntegration=系統整合：
 japanese.SystemIntegration=システム統合:
 korean.SystemIntegration=시스템 통합:
 
-english.SetDefaultFileManager=Set Cajonera as the default file manager (folders and drives)
-spanish.SetDefaultFileManager=Establecer Cajonera como explorador de archivos predeterminado (carpetas y unidades)
-french.SetDefaultFileManager=Définir Cajonera comme gestionnaire de fichiers par défaut (dossiers et lecteurs)
-german.SetDefaultFileManager=Cajonera als Standard-Dateimanager festlegen (Ordner und Laufwerke)
-italian.SetDefaultFileManager=Imposta Cajonera come gestore di file predefinito (cartelle e unità)
-brazilianportuguese.SetDefaultFileManager=Definir o Cajonera como gerenciador de arquivos padrão (pastas e unidades)
-chinesesimplified.SetDefaultFileManager=将 Cajonera 设为默认文件管理器（文件夹和驱动器）
-chinesetraditional.SetDefaultFileManager=將 Cajonera 設為預設檔案管理員（資料夾與磁碟機）
-japanese.SetDefaultFileManager=Cajonera を既定のファイルマネージャーに設定（フォルダーとドライブ）
-korean.SetDefaultFileManager=Cajonera를 기본 파일 관리자로 설정(폴더 및 드라이브)
+english.SetDefaultFileManager=Set StateZero Files as the default file manager (folders, drives, desktop and folder backgrounds)
+spanish.SetDefaultFileManager=Establecer StateZero Files como explorador de archivos predeterminado (carpetas y unidades)
+french.SetDefaultFileManager=Définir StateZero Files comme gestionnaire de fichiers par défaut (dossiers et lecteurs)
+german.SetDefaultFileManager=StateZero Files als Standard-Dateimanager festlegen (Ordner und Laufwerke)
+italian.SetDefaultFileManager=Imposta StateZero Files come gestore di file predefinito (cartelle e unità)
+brazilianportuguese.SetDefaultFileManager=Definir o StateZero Files como gerenciador de arquivos padrão (pastas e unidades)
+chinesesimplified.SetDefaultFileManager=将 StateZero Files 设为默认文件管理器（文件夹和驱动器）
+chinesetraditional.SetDefaultFileManager=將 StateZero Files 設為預設檔案管理員（資料夾與磁碟機）
+japanese.SetDefaultFileManager=StateZero Files を既定のファイルマネージャーに設定（フォルダーとドライブ）
+korean.SetDefaultFileManager=StateZero Files를 기본 파일 관리자로 설정(폴더 및 드라이브)
 
-english.OpenWithCajonera=Open with Cajonera
-spanish.OpenWithCajonera=Abrir con Cajonera
-french.OpenWithCajonera=Ouvrir avec Cajonera
-german.OpenWithCajonera=Mit Cajonera öffnen
-italian.OpenWithCajonera=Apri con Cajonera
-brazilianportuguese.OpenWithCajonera=Abrir com o Cajonera
-chinesesimplified.OpenWithCajonera=使用 Cajonera 打开
-chinesetraditional.OpenWithCajonera=使用 Cajonera 開啟
-japanese.OpenWithCajonera=Cajonera で開く
-korean.OpenWithCajonera=Cajonera로 열기
+english.OpenWithStateZero Files=Open with StateZero Files
+spanish.OpenWithStateZero Files=Abrir con StateZero Files
+french.OpenWithStateZero Files=Ouvrir avec StateZero Files
+german.OpenWithStateZero Files=Mit StateZero Files öffnen
+italian.OpenWithStateZero Files=Apri con StateZero Files
+brazilianportuguese.OpenWithStateZero Files=Abrir com o StateZero Files
+chinesesimplified.OpenWithStateZero Files=使用 StateZero Files 打开
+chinesetraditional.OpenWithStateZero Files=使用 StateZero Files 開啟
+japanese.OpenWithStateZero Files=StateZero Files で開く
+korean.OpenWithStateZero Files=StateZero Files로 열기
 
 [Run]
 Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; Description: "{cm:RunOpenApp}"; Flags: postinstall nowait skipifsilent unchecked

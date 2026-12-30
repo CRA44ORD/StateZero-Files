@@ -478,6 +478,14 @@ mod platform {
             "PrevDriveShellDefault",
         ),
     ];
+    /// Parents whose verb opens the background folder (the desktop itself
+    /// and any Explorer folder view) in Cajonera, so right-clicking empty
+    /// space there offers it next to Explorer's own New menu.
+    const BACKGROUND_SHELLS: [&str; 2] = [
+        r"Software\Classes\DesktopBackground\Shell",
+        r"Software\Classes\Directory\Background\Shell",
+    ];
+    const BACKGROUND_VERB: &str = "StateZeroFiles";
     fn err(e: windows::core::Error) -> io::Error {
         io::Error::other(e.to_string())
     }
@@ -537,7 +545,8 @@ mod platform {
             let verb = CURRENT_USER
                 .create(format!(r"{path}\cajonera"))
                 .map_err(err)?;
-            verb.set_string("", "Open with Cajonera").map_err(err)?;
+            verb.set_string("", "Open in StateZero Files")
+                .map_err(err)?;
             verb.set_string("Icon", format!("\"{exe}\",0"))
                 .map_err(err)?;
             let command = CURRENT_USER
@@ -547,6 +556,21 @@ mod platform {
                 .set_string("", format!("\"{exe}\" \"%1\""))
                 .map_err(err)?;
             shell.set_string("", "cajonera").map_err(err)?;
+        }
+        for parent in BACKGROUND_SHELLS {
+            let verb = CURRENT_USER
+                .create(format!(r"{parent}\{BACKGROUND_VERB}"))
+                .map_err(err)?;
+            verb.set_string("", "Open in StateZero Files")
+                .map_err(err)?;
+            verb.set_string("Icon", format!("\"{exe}\",0"))
+                .map_err(err)?;
+            let command = CURRENT_USER
+                .create(format!(r"{parent}\{BACKGROUND_VERB}\command"))
+                .map_err(err)?;
+            command
+                .set_string("", format!("\"{exe}\" \"%V\""))
+                .map_err(err)?;
         }
         cajonera_winshare::notify_associations_changed();
         Ok(())
@@ -579,6 +603,15 @@ mod platform {
                     }
                 }
                 match shell.remove_tree("cajonera") {
+                    Ok(()) => {}
+                    Err(e) if missing(&e) => {}
+                    Err(e) => return Err(err(e)),
+                }
+            }
+        }
+        for parent in BACKGROUND_SHELLS {
+            if let Some(shell) = open(parent)? {
+                match shell.remove_tree(BACKGROUND_VERB) {
                     Ok(()) => {}
                     Err(e) if missing(&e) => {}
                     Err(e) => return Err(err(e)),
