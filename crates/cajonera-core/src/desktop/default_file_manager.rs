@@ -664,44 +664,15 @@ mod platform {
                 }
             }
         }
-        for parent in BACKGROUND_SHELLS {
-            if let Some(shell) = open(parent)? {
-                for verb_name in std::iter::once(BACKGROUND_VERB)
-                    .chain(BACKGROUND_CREATE_VERBS.iter().map(|(name, _, _)| *name))
-                {
-                    match shell.remove_tree(verb_name) {
-                        Ok(()) => {}
-                        Err(e) if missing(&e) => {}
-                        Err(e) => return Err(err(e)),
-                    }
-                }
-            }
-        }
-        // Undo the Folder ShellNew mirror and the taskbar identity values
-        // written by set_default (values only; the keys themselves may
-        // predate us).
-        if let Some(shellnew) = open(r"Software\Classes\Folder\ShellNew")? {
-            for name in SHELLNEW_VALUES
-                .iter()
-                .map(|(name, _)| *name)
-                .chain(["IconPath"])
-            {
-                match shellnew.remove_value(name) {
-                    Ok(()) => {}
-                    Err(e) if missing(&e) => {}
-                    Err(e) => return Err(err(e)),
-                }
-            }
-        }
-        if let Some(aumid) = open(r"Software\Classes\AppUserModelId\cajonera")? {
-            for name in ["DisplayName", "IconUri"] {
-                match aumid.remove_value(name) {
-                    Ok(()) => {}
-                    Err(e) if missing(&e) => {}
-                    Err(e) => return Err(err(e)),
-                }
-            }
-        }
+        // Deliberately NOT undone here: the background-menu verbs, the
+        // Folder ShellNew mirror and the AppUserModelId identity. Restore
+        // only hands the default folder/drive verb back to the previous
+        // handler (Explorer); StateZero Files stays available as an extra
+        // ("Open in…", New folder/file) without owning double-clicks. The
+        // installer removes those extras on uninstall. (Value removals on
+        // read-only `open()` handles also fail with Access Denied, which is
+        // how an earlier restore aborted halfway — everything below uses
+        // `create()` write handles.)
         // Delete only the four values shared with the installer, not unrelated data.
         if backup.is_some() {
             let key = CURRENT_USER.create(BACKUP).map_err(err)?;
