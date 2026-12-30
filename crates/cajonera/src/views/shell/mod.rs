@@ -109,6 +109,12 @@ pub enum MenuCmd {
     CloudOpenBrowser,
     /// Copy the selected cloud item's web link to the clipboard.
     CloudCopyLink,
+    /// Open the desktop client's sharing window for the selected cloud item.
+    CloudShareOptions,
+    /// Open the desktop client's activity window for the selected cloud item.
+    CloudActivity,
+    /// Lock or unlock the selected cloud item through the desktop client.
+    CloudToggleLock,
     /// Set the manual sync-icon color of the selection from the item argument.
     CloudSetIconColor,
     /// Clear the manual sync-icon color of the selection.

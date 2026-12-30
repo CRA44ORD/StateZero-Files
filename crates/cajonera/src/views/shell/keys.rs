@@ -160,12 +160,23 @@ fn cloud_selection(s: &AppState, target: Option<&Path>) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The "StateZero Cloud" submenu for a cloud item: open it on the web host,
-/// copy its internal link, share it, or recolor its sync-status icon.
+/// The "StateZero Cloud" submenu for a cloud item, in Explorer's order:
+/// Activity, Open in browser, Lock file, Share options, Copy internal
+/// link, File actions — then the manual sync-icon colors.
 fn cloud_menu_entry(s: &AppState, path: &Path) -> MenuItemView {
     let config = super::cloud::config_of(s);
     let current = config.icon_color_for(path).map(str::to_owned);
+    let locked = super::cloud::journal_locked(s, path);
     let mut items = vec![
+        menu_entry(
+            "cloud-activity",
+            t("cloud.activity"),
+            None,
+            true,
+            false,
+            false,
+            MenuCmd::CloudActivity,
+        ),
         menu_entry(
             "cloud-open",
             t("cloud.open_browser"),
@@ -176,6 +187,28 @@ fn cloud_menu_entry(s: &AppState, path: &Path) -> MenuItemView {
             MenuCmd::CloudOpenBrowser,
         ),
         menu_entry(
+            "cloud-lock",
+            t(if locked {
+                "cloud.unlock_file"
+            } else {
+                "cloud.lock_file"
+            }),
+            None,
+            true,
+            false,
+            false,
+            MenuCmd::CloudToggleLock,
+        ),
+        menu_entry(
+            "cloud-share-options",
+            t("cloud.share_options"),
+            None,
+            true,
+            false,
+            false,
+            MenuCmd::CloudShareOptions,
+        ),
+        menu_entry(
             "cloud-copy-link",
             t("cloud.copy_link"),
             None,
@@ -184,14 +217,16 @@ fn cloud_menu_entry(s: &AppState, path: &Path) -> MenuItemView {
             false,
             MenuCmd::CloudCopyLink,
         ),
+        // Explorer shows this greyed out; server-side file actions live in
+        // the browser, not in a desktop menu.
         menu_entry(
-            "cloud-share",
-            t("ops.share"),
+            "cloud-file-actions",
+            t("cloud.file_actions"),
             None,
-            cfg!(windows),
             false,
             false,
-            MenuCmd::Share,
+            false,
+            MenuCmd::None,
         ),
         MenuItemView::separator(),
     ];
@@ -828,6 +863,20 @@ pub(super) fn run_menu_cmd_on(
                     super::cloud::CloudJobKind::CopyLink
                 };
                 super::cloud::start_link_job(s, kind, path);
+            }
+        }
+        MenuCmd::CloudActivity | MenuCmd::CloudShareOptions | MenuCmd::CloudToggleLock => {
+            let path = target.map(Path::to_path_buf).or_else(|| cursor_path(s));
+            if let Some(path) = path {
+                let kind = match cmd {
+                    MenuCmd::CloudActivity => super::cloud::CloudDesktopKind::Activity,
+                    MenuCmd::CloudShareOptions => super::cloud::CloudDesktopKind::Share,
+                    _ if super::cloud::journal_locked(s, &path) => {
+                        super::cloud::CloudDesktopKind::Unlock
+                    }
+                    _ => super::cloud::CloudDesktopKind::Lock,
+                };
+                super::cloud::start_desktop_action(s, kind, path);
             }
         }
         MenuCmd::CloudSetIconColor => {
@@ -2357,9 +2406,43 @@ mod cloud_menu_tests {
         let keys: Vec<&str> = submenu.items.iter().map(|item| item.key.as_str()).collect();
         assert!(keys.contains(&"cloud-open"));
         assert!(keys.contains(&"cloud-copy-link"));
-        assert!(keys.contains(&"cloud-share"));
+        assert!(keys.contains(&"cloud-share-options"));
+        assert!(keys.contains(&"cloud-activity"));
+        assert!(keys.contains(&"cloud-lock"));
+        assert!(keys.contains(&"cloud-file-actions"));
         assert!(keys.contains(&"cloud-color-green"));
         assert!(keys.contains(&"cloud-reset-color"));
+
+        // Explorer's order leads the submenu.
+        let leading: Vec<&str> = keys
+            .iter()
+            .filter(|key| !key.starts_with("cloud-color"))
+            .take(6)
+            .copied()
+            .collect();
+        assert_eq!(
+            leading,
+            [
+                "cloud-activity",
+                "cloud-open",
+                "cloud-lock",
+                "cloud-share-options",
+                "cloud-copy-link",
+                "cloud-file-actions",
+            ]
+        );
+        let share = submenu
+            .items
+            .iter()
+            .find(|item| item.key == "cloud-share-options")
+            .unwrap();
+        assert_eq!(share.action, MenuCmd::CloudShareOptions);
+        let file_actions = submenu
+            .items
+            .iter()
+            .find(|item| item.key == "cloud-file-actions")
+            .unwrap();
+        assert!(!file_actions.enabled);
 
         let green = submenu
             .items

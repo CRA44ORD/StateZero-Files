@@ -438,6 +438,8 @@ pub struct AppState {
     pub cloud_sync: crate::views::shell::cloud::CloudSync,
     pub cloud_job: Option<rune::task::Reply<String>>,
     pub cloud_job_kind: crate::views::shell::cloud::CloudJobKind,
+    pub cloud_desktop_job: Option<rune::task::Reply<Result<String, String>>>,
+    pub cloud_desktop_kind: crate::views::shell::cloud::CloudDesktopKind,
     pub cloud_journal_job: Option<
         rune::task::Reply<Option<std::sync::Arc<crate::views::shell::cloud::JournalSnapshot>>>,
     >,

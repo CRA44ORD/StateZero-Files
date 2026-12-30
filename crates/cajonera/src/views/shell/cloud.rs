@@ -53,6 +53,9 @@ pub struct JournalFile {
     pub numeric_id: Option<String>,
     pub size: i64,
     pub modtime: i64,
+    /// Server-side lock state from the journal row (older journals that
+    /// lack the column report unlocked).
+    pub locked: bool,
 }
 
 /// A snapshot of the desktop client's sync journal, keyed by cloud-relative
@@ -297,7 +300,14 @@ fn read_snapshot(db: &Path) -> Option<JournalSnapshot> {
     let file_query = "SELECT path, fileid, filesize, modtime FROM ";
     let mut loaded = false;
     for table in ["metadata", "fileindex"] {
-        let Ok(mut stmt) = conn.prepare(&format!("{file_query}{table}")) else {
+        // Newer journals carry a `lock` column; older ones do not.
+        let with_lock = conn.prepare(&format!("{file_query}{table}, lock")).is_ok();
+        let query = if with_lock {
+            format!("{file_query}{table}, lock")
+        } else {
+            format!("{file_query}{table}")
+        };
+        let Ok(mut stmt) = conn.prepare(&query) else {
             continue;
         };
         let rows = stmt.query_map([], |row| {
@@ -306,17 +316,23 @@ fn read_snapshot(db: &Path) -> Option<JournalSnapshot> {
                 row.get::<_, String>(1).unwrap_or_default(),
                 row.get::<_, i64>(2).unwrap_or(-1),
                 row.get::<_, i64>(3).unwrap_or(0),
+                if with_lock {
+                    row.get::<_, i64>(4).unwrap_or(0) != 0
+                } else {
+                    false
+                },
             ))
         });
         let Ok(rows) = rows else { continue };
         for row in rows.flatten() {
-            let (path, fileid, size, modtime) = row;
+            let (path, fileid, size, modtime, locked) = row;
             snapshot.files.insert(
                 path,
                 JournalFile {
                     numeric_id: parse_numeric_id(&fileid),
                     size,
                     modtime,
+                    locked,
                 },
             );
         }
@@ -504,6 +520,136 @@ pub fn start_link_job(s: &mut AppState, kind: CloudJobKind, path: PathBuf) {
     }
 }
 
+/// A StateZero Cloud desktop-client action, sent over its local GUI pipe
+/// exactly like Explorer's shell extension sends them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CloudDesktopKind {
+    /// Open the desktop client's sharing window for the item.
+    #[default]
+    Share,
+    /// Open the desktop client's activity window for the item.
+    Activity,
+    /// Lock the item on the server (through the desktop client).
+    Lock,
+    /// Remove the server lock from the item.
+    Unlock,
+}
+
+impl CloudDesktopKind {
+    fn command(self) -> &'static str {
+        match self {
+            Self::Share => "SHARE",
+            Self::Activity => "ACTIVITY",
+            Self::Lock => "LOCK_FILE",
+            Self::Unlock => "UNLOCK_FILE",
+        }
+    }
+}
+
+/// Whether the journal snapshot believes `path` is locked on the server.
+pub fn journal_locked(s: &AppState, path: &Path) -> bool {
+    let config = config_of(s);
+    let Some(journal) = &s.cloud_sync.journal else {
+        return false;
+    };
+    relative_key(&config, path)
+        .and_then(|rel| journal.files.get(&rel))
+        .is_some_and(|record| record.locked)
+}
+
+/// The desktop client's GUI pipe name (`statezerocloud-<user>` on this
+/// machine), discovered from the pipe namespace like its shell extension
+/// finds it. `None` when no cloud desktop client is running.
+#[cfg(windows)]
+fn desktop_pipe() -> Option<String> {
+    let user = std::env::var("USERNAME").unwrap_or_default();
+    let suffix = format!("-{user}");
+    let mut candidates: Vec<String> = std::fs::read_dir(r"\\.\pipe")
+        .ok()?
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str().map(str::to_owned))
+        .filter(|name| name.to_lowercase().contains("cloud") && name.ends_with(&suffix))
+        .collect();
+    candidates.sort();
+    candidates
+        .iter()
+        .find(|name| name.to_lowercase().contains("statezero"))
+        .or_else(|| candidates.first())
+        .cloned()
+}
+
+#[cfg(not(windows))]
+fn desktop_pipe() -> Option<String> {
+    None
+}
+
+/// Send one line command (`SHARE:<path>` and friends) to the running
+/// StateZero Cloud desktop client and read its one-line reply. Errors are
+/// prefixed `unavailable:` (no client/pipe) or `failed:` (the client
+/// answered with a refusal, or never answered).
+pub fn send_desktop_command(command: &str, path: &Path) -> Result<String, String> {
+    use std::io::{BufRead, BufReader, Write};
+
+    let Some(name) = desktop_pipe() else {
+        return Err("unavailable: StateZero Cloud desktop pipe not found".to_owned());
+    };
+    let pipe_path = format!(r"\\.\pipe\{name}");
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&pipe_path)
+        .map_err(|error| format!("unavailable: {error}"))?;
+    writeln!(file, "{command}:{}", path.display())
+        .map_err(|error| format!("unavailable: {error}"))?;
+    let mut reader = file
+        .try_clone()
+        .map_err(|error| format!("unavailable: {error}"))?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let mut buffered = BufReader::new(reader);
+        let _ = buffered.read_line(&mut line);
+        let _ = tx.send(line);
+        reader = buffered.into_inner();
+        drop(reader);
+    });
+    let line = rx
+        .recv_timeout(Duration::from_secs(3))
+        .ok()
+        .filter(|line| !line.trim().is_empty())
+        .ok_or_else(|| "failed: no response from the desktop client".to_owned())?;
+    let line = line.trim().to_owned();
+    if line.contains(":OK:") || line.starts_with(command) {
+        Ok(line)
+    } else {
+        Err(format!("failed:{line}"))
+    }
+}
+
+/// Start (once) a desktop-client action for `path` in a worker; `poll`
+/// delivers the outcome as a toast (share/activity open visibly in the
+/// desktop window and need none).
+pub fn start_desktop_action(s: &mut AppState, kind: CloudDesktopKind, path: PathBuf) {
+    if s.cloud_desktop_job.is_some() {
+        return;
+    }
+    let command = kind.command();
+    match rune::task::spawn_reply("cloud-desktop-action", s.wake.clone(), move || {
+        send_desktop_command(command, &path)
+    }) {
+        Ok(job) => {
+            s.cloud_desktop_job = Some(job);
+            s.cloud_desktop_kind = kind;
+        }
+        Err(error) => {
+            s.push_toast(
+                cajonera_core::ToastLevel::Error,
+                crate::i18n::t_args("cloud.desktop_failed", &[("error", error.to_string())]),
+            );
+        }
+    }
+}
+
 /// Set (or clear, with `None`) the manual icon color of every selected cloud
 /// path and persist the config.
 pub fn set_icon_color(s: &mut AppState, paths: &[PathBuf], color: Option<&str>) {
@@ -589,6 +735,51 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
     if s.cloud_sync.any_syncing() {
         tx.animated();
         changed = true;
+    }
+
+    if let Some(reply) = s
+        .cloud_desktop_job
+        .as_mut()
+        .and_then(rune::task::Reply::take)
+    {
+        s.cloud_desktop_job = None;
+        changed = true;
+        match reply {
+            Ok(Ok(_)) => match s.cloud_desktop_kind {
+                CloudDesktopKind::Lock => s.push_toast(
+                    cajonera_core::ToastLevel::Success,
+                    crate::i18n::t("cloud.locked"),
+                ),
+                CloudDesktopKind::Unlock => s.push_toast(
+                    cajonera_core::ToastLevel::Success,
+                    crate::i18n::t("cloud.unlocked"),
+                ),
+                // Share/activity open their window in the desktop app; the
+                // visible window is the confirmation.
+                CloudDesktopKind::Share | CloudDesktopKind::Activity => {}
+            },
+            Ok(Err(message)) => {
+                let (key, detail) = match message.strip_prefix("unavailable:") {
+                    Some(detail) => ("cloud.desktop_unavailable", detail.trim().to_owned()),
+                    None => (
+                        "cloud.desktop_failed",
+                        message
+                            .strip_prefix("failed:")
+                            .unwrap_or(&message)
+                            .trim()
+                            .to_owned(),
+                    ),
+                };
+                s.push_toast(
+                    cajonera_core::ToastLevel::Error,
+                    crate::i18n::t_args(key, &[("error", detail)]),
+                );
+            }
+            Err(error) => s.push_toast(
+                cajonera_core::ToastLevel::Error,
+                crate::i18n::t_args("cloud.desktop_failed", &[("error", error.to_string())]),
+            ),
+        }
     }
 
     if let Some(reply) = s.cloud_job.as_mut().and_then(rune::task::Reply::take) {
@@ -696,6 +887,7 @@ mod tests {
                 numeric_id: Some("335533".to_owned()),
                 size: 1,
                 modtime: 0,
+                locked: false,
             },
         );
         journal.uploading.insert("Docs/up.txt".to_owned());
@@ -756,6 +948,7 @@ mod tests {
                 numeric_id: parse_numeric_id("00335533ocsku1zo88oh"),
                 size: 15194,
                 modtime: 0,
+                locked: false,
             },
         );
         let url = resolve_url(
