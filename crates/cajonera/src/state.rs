@@ -825,7 +825,7 @@ impl AppState {
     /// change it, and with no folder it stays the plain product name.
     pub fn window_title(&self) -> String {
         self.workspace.active_pane().map_or_else(
-            || "Cajonera".to_owned(),
+            || t("app.name"),
             |pane| window_title_for(&pane.nav.current, self.home.as_deref()),
         )
     }
@@ -4116,9 +4116,9 @@ fn window_title_for(location: &Location, home: Option<&Path>) -> String {
         Location::Folder(path) => session::tab_title_for_path(path),
     };
     if label.is_empty() {
-        "Cajonera".to_owned()
+        t("app.name")
     } else {
-        format!("{label} — Cajonera")
+        format!("{label} — {}", t("app.name"))
     }
 }
 
@@ -4326,7 +4326,7 @@ mod tests {
     #[test]
     fn window_title_follows_the_active_folder() {
         crate::i18n::set_language(crate::i18n::Locale::En);
-        let prd = "Cajoner\u{61}";
+        let prd = "StateZero Files";
         // Nested folder: its basename (the tab label) plus the product name.
         let (mut state, pane) = state_with_pane(Path::new("/home/user/Documents/docs"));
         state.home = Some(PathBuf::from("/home/user"));
@@ -4355,9 +4355,9 @@ mod tests {
         state
             .workspace
             .open_tab(Path::new("/work/beta"), ViewMode::Details);
-        assert_eq!(state.window_title(), "beta — Cajoner\u{61}");
+        assert_eq!(state.window_title(), "beta — StateZero Files");
         assert!(state.workspace.activate_tab(0));
-        assert_eq!(state.window_title(), "alpha — Cajoner\u{61}");
+        assert_eq!(state.window_title(), "alpha — StateZero Files");
         // Splitting focuses the new pane; moving focus back retitles again.
         state
             .workspace
@@ -4368,9 +4368,9 @@ mod tests {
                 ViewMode::Details,
             )
             .expect("split");
-        assert_eq!(state.window_title(), "gamma — Cajoner\u{61}");
+        assert_eq!(state.window_title(), "gamma — StateZero Files");
         state.workspace.focus_next_pane();
-        assert_eq!(state.window_title(), "alpha — Cajoner\u{61}");
+        assert_eq!(state.window_title(), "alpha — StateZero Files");
     }
 
     #[test]
@@ -4389,14 +4389,14 @@ mod tests {
             "needle".into(),
             PathBuf::from("/elsewhere"),
         ));
-        assert_eq!(state.window_title(), "alpha — Cajoner\u{61}");
+        assert_eq!(state.window_title(), "alpha — StateZero Files");
         assert!(!state.sync_window_title(&mut tx));
         // Navigating the active pane does retitle.
         state.open_path(pane, PathBuf::from("/work/beta"), true);
         assert!(state.sync_window_title(&mut tx));
         assert_eq!(
             state.last_window_title.as_deref(),
-            Some("beta — Cajoner\u{61}")
+            Some("beta — StateZero Files")
         );
     }
 
