@@ -8,6 +8,7 @@
   "app.about": "Sobre o Cajonera",
   "app.name": "StateZero Files",
   "cloud.menu": "StateZero Cloud",
+  "jump.new_window": "New window",
   "cloud.activity": "Activity",
   "cloud.lock_file": "Lock file",
   "cloud.unlock_file": "Unlock file",

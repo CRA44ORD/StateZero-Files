@@ -8,6 +8,15 @@ use cajonera_core::{
 };
 use std::path::PathBuf;
 
+/// A creation dialog to open once startup lands in the requested folder
+/// (`--new-folder` / `--new-file` command-line flags, used by the Explorer
+/// background-menu verbs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InitialCreate {
+    Folder,
+    File,
+}
+
 pub struct Launch {
     pub core: Option<CoreHandle>,
     pub home: PathBuf,
@@ -25,6 +34,7 @@ pub struct Launch {
     pub folder_views: cajonera_core::folder_views::LoadedFolderViews,
     pub recent_files: cajonera_core::tags::RecentFiles,
     pub kdeconnect_available: bool,
+    pub initial_create: Option<InitialCreate>,
 }
 
 /// Only the initial explorer reads the process session and recovers the journal.
@@ -39,6 +49,7 @@ fn load(
     wake: Option<rune::Waker>,
     requested: Option<PathBuf>,
     initial: Option<SessionStart>,
+    initial_create: Option<InitialCreate>,
 ) -> Result<Launch, String> {
     let home = home
         .or_else(home_dir)
@@ -170,6 +181,7 @@ fn load(
         folder_views,
         recent_files,
         kdeconnect_available,
+        initial_create,
     })
 }
 
@@ -190,18 +202,13 @@ pub fn start(s: &mut AppState) {
     let paths = s.paths.clone();
     let wake = s.wake.clone();
     let initial = s.windows.start.take();
+    let (requested, initial_create) = if initial.is_none() {
+        requested_folder_from_args(std::env::args_os())
+    } else {
+        (None, None)
+    };
     match rune::task::spawn_reply("cajonera-start", wake.clone(), move || {
-        load(
-            home,
-            paths,
-            wake,
-            if initial.is_none() {
-                requested_folder_from_args(std::env::args_os())
-            } else {
-                None
-            },
-            initial,
-        )
+        load(home, paths, wake, requested, initial, initial_create)
     }) {
         Ok(job) => s.launch = Some(job),
         Err(error) => failed(s, error.to_string()),
@@ -236,21 +243,30 @@ pub fn poll(s: &mut AppState) -> bool {
 
 #[cfg(test)]
 pub fn load_fixture(s: &AppState) -> Launch {
-    load(s.home.clone(), s.paths.clone(), None, None, None).unwrap()
+    load(s.home.clone(), s.paths.clone(), None, None, None, None).unwrap()
 }
 
 // %f / %1 supplies one absolute local path (or a file:// URI). Skip macOS
 // LaunchServices -psn_* arguments and leave Rune flags alone.
 fn requested_folder_from_args(
     args: impl IntoIterator<Item = std::ffi::OsString>,
-) -> Option<PathBuf> {
+) -> (Option<PathBuf>, Option<InitialCreate>) {
+    let mut folder = None;
+    let mut create = None;
+    let mut folder_seen = false;
     for arg in args.into_iter().skip(1) {
-        if arg.to_str().is_some_and(|raw| raw.starts_with("-psn_")) {
-            continue;
+        match arg.to_str() {
+            Some("--new-folder") => create = Some(InitialCreate::Folder),
+            Some("--new-file") => create = Some(InitialCreate::File),
+            Some(raw) if raw.starts_with("-psn_") => {}
+            _ if !folder_seen => {
+                folder_seen = true;
+                folder = parse_requested_folder(arg);
+            }
+            _ => {}
         }
-        return parse_requested_folder(arg);
     }
-    None
+    (folder, create)
 }
 
 fn parse_requested_folder(arg: std::ffi::OsString) -> Option<PathBuf> {
@@ -467,14 +483,14 @@ mod tests {
                 OsString::from("-psn_0_123456"),
                 OsString::from("file:///Users/demo/M%C3%BAsica%202026"),
             ]),
-            Some(PathBuf::from("/Users/demo/Música 2026"))
+            (Some(PathBuf::from("/Users/demo/Música 2026")), None)
         );
         assert_eq!(
             requested_folder_from_args([
                 OsString::from("cajonera"),
                 OsString::from("file://localhost/tmp/Folder%20A"),
             ]),
-            Some(PathBuf::from("/tmp/Folder A"))
+            (Some(PathBuf::from("/tmp/Folder A")), None)
         );
         assert_eq!(
             requested_folder_from_args([
@@ -482,7 +498,30 @@ mod tests {
                 OsString::from("--scene"),
                 OsString::from("/tmp/ignored"),
             ]),
-            None
+            (None, None)
+        );
+        // Explorer background verbs: folder first, creation flag after.
+        assert_eq!(
+            requested_folder_from_args([
+                OsString::from("cajonera"),
+                OsString::from("/tmp/Folder A"),
+                OsString::from("--new-folder"),
+            ]),
+            (
+                Some(PathBuf::from("/tmp/Folder A")),
+                Some(InitialCreate::Folder)
+            )
+        );
+        assert_eq!(
+            requested_folder_from_args([
+                OsString::from("cajonera"),
+                OsString::from("--new-file"),
+                OsString::from("/tmp/Folder A"),
+            ]),
+            (
+                Some(PathBuf::from("/tmp/Folder A")),
+                Some(InitialCreate::File)
+            )
         );
     }
 }

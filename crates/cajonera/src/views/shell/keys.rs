@@ -1526,7 +1526,7 @@ pub(super) fn rename_path(s: &mut AppState, path: PathBuf, folder: bool, tx: &mu
     tx.focus_when_shown("name-dialog/field", true);
 }
 
-pub(super) fn open_name_dialog(s: &mut AppState, kind: NameKind, tx: &mut Tx) {
+pub(crate) fn open_name_dialog(s: &mut AppState, kind: NameKind, tx: &mut Tx) {
     s.shell.overlays.name_dialog = Some(NameDialog {
         kind,
         text: rune::TextEdit::default(),

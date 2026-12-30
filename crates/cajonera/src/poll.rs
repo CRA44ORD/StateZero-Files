@@ -34,6 +34,23 @@ pub fn poll(state: &mut AppState, _now: f64, tx: &mut Tx) -> bool {
     // Deferred startup runs from App::on_ready (see main.rs), after the first
     // frame: AppSpec has no on_ready field, so the app builder installs it.
     let mut changed = crate::startup::poll(state);
+    // A creation requested on the command line (Explorer background verbs)
+    // opens its dialog once startup has landed in the requested folder.
+    if state.pending_create.is_some()
+        && state.startup == Startup::Ready
+        && let Some(kind) = state.pending_create.take()
+    {
+        crate::views::shell::open_name_dialog(state, kind, tx);
+        changed = true;
+    }
+    // Install the taskbar jump list once the app has its identity: committing
+    // it also makes the shell re-read the registered AUMID icon.
+    if !state.jump_list_set && state.startup == Startup::Ready {
+        state.jump_list_set = true;
+        rune::set_jump_list(
+            rune::JumpList::new().task(rune::JumpItem::new(i18n::t("jump.new_window"), "")),
+        );
+    }
     changed |= crate::windows::poll(state, tx);
     changed |= crate::views::shell::network_connect::poll(state, tx);
     // The clipboard worker wakes us when another application replaces our offer.
@@ -208,7 +225,12 @@ pub(crate) fn install(state: &mut AppState, launch: crate::startup::Launch) {
         folder_views,
         recent_files,
         kdeconnect_available,
+        initial_create,
     } = launch;
+    state.pending_create = initial_create.map(|create| match create {
+        crate::startup::InitialCreate::Folder => crate::views::shell::NameKind::NewFolder,
+        crate::startup::InitialCreate::File => crate::views::shell::NameKind::NewFile,
+    });
     if let Some(core) = core {
         state.core = Some(core);
     }

@@ -486,6 +486,28 @@ mod platform {
         r"Software\Classes\Directory\Background\Shell",
     ];
     const BACKGROUND_VERB: &str = "StateZeroFiles";
+    /// Extra background verbs mirroring the app's own creation entries:
+    /// (verb key, label, argument prefix before `"%V"`).
+    const BACKGROUND_CREATE_VERBS: [(&str, &str, &str); 2] = [
+        (
+            "StateZeroFilesNewFolder",
+            "New folder in StateZero Files",
+            "--new-folder ",
+        ),
+        (
+            "StateZeroFilesNewFile",
+            "New file in StateZero Files",
+            "--new-file ",
+        ),
+    ];
+    /// Values of the standard `Folder\ShellNew` template, mirrored into
+    /// HKCU so the desktop's New submenu keeps its Folder entry.
+    const SHELLNEW_VALUES: [(&str, &str); 4] = [
+        ("ItemName", "@shell32.dll,-30396"),
+        ("MenuText", "@shell32.dll,-30317"),
+        ("NonLFNFileSpec", "@shell32.dll,-30319"),
+        ("Directory", ""),
+    ];
     fn err(e: windows::core::Error) -> io::Error {
         io::Error::other(e.to_string())
     }
@@ -558,19 +580,52 @@ mod platform {
             shell.set_string("", "cajonera").map_err(err)?;
         }
         for parent in BACKGROUND_SHELLS {
-            let verb = CURRENT_USER
-                .create(format!(r"{parent}\{BACKGROUND_VERB}"))
+            let write_verb = |verb_name: &str, label: &str, arg_prefix: &str| {
+                let verb = CURRENT_USER
+                    .create(format!(r"{parent}\{verb_name}"))
+                    .map_err(err)?;
+                verb.set_string("", label).map_err(err)?;
+                verb.set_string("Icon", format!("\"{exe}\",0"))
+                    .map_err(err)?;
+                let command = CURRENT_USER
+                    .create(format!(r"{parent}\{verb_name}\command"))
+                    .map_err(err)?;
+                command
+                    .set_string("", format!("\"{exe}\" {arg_prefix}\"%V\""))
+                    .map_err(err)
+            };
+            write_verb(BACKGROUND_VERB, "Open in StateZero Files", "")?;
+            for (verb_name, label, arg_prefix) in BACKGROUND_CREATE_VERBS {
+                write_verb(verb_name, label, arg_prefix)?;
+            }
+        }
+        // Restore the Folder template in the desktop's New submenu (some
+        // Windows 11 builds drop it there); only fill values that are absent.
+        {
+            let shellnew = CURRENT_USER
+                .create(r"Software\Classes\Folder\ShellNew")
                 .map_err(err)?;
-            verb.set_string("", "Open in StateZero Files")
+            let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+            let icon_path = format!(r"{system_root}\system32\shell32.dll,3");
+            for (name, value) in SHELLNEW_VALUES {
+                if string(&shellnew, name)?.is_none() {
+                    shellnew.set_string(name, value).map_err(err)?;
+                }
+            }
+            if string(&shellnew, "IconPath")?.is_none() {
+                shellnew.set_string("IconPath", &icon_path).map_err(err)?;
+            }
+        }
+        // Taskbar identity: display name and jump-list icon for our
+        // AppUserModelID (the process sets it in main before run).
+        {
+            let aumid = CURRENT_USER
+                .create(r"Software\Classes\AppUserModelId\cajonera")
                 .map_err(err)?;
-            verb.set_string("Icon", format!("\"{exe}\",0"))
+            aumid
+                .set_string("DisplayName", "StateZero Files")
                 .map_err(err)?;
-            let command = CURRENT_USER
-                .create(format!(r"{parent}\{BACKGROUND_VERB}\command"))
-                .map_err(err)?;
-            command
-                .set_string("", format!("\"{exe}\" \"%V\""))
-                .map_err(err)?;
+            aumid.set_string("IconUri", exe).map_err(err)?;
         }
         cajonera_winshare::notify_associations_changed();
         Ok(())
@@ -611,7 +666,36 @@ mod platform {
         }
         for parent in BACKGROUND_SHELLS {
             if let Some(shell) = open(parent)? {
-                match shell.remove_tree(BACKGROUND_VERB) {
+                for verb_name in std::iter::once(BACKGROUND_VERB)
+                    .chain(BACKGROUND_CREATE_VERBS.iter().map(|(name, _, _)| *name))
+                {
+                    match shell.remove_tree(verb_name) {
+                        Ok(()) => {}
+                        Err(e) if missing(&e) => {}
+                        Err(e) => return Err(err(e)),
+                    }
+                }
+            }
+        }
+        // Undo the Folder ShellNew mirror and the taskbar identity values
+        // written by set_default (values only; the keys themselves may
+        // predate us).
+        if let Some(shellnew) = open(r"Software\Classes\Folder\ShellNew")? {
+            for name in SHELLNEW_VALUES
+                .iter()
+                .map(|(name, _)| *name)
+                .chain(["IconPath"])
+            {
+                match shellnew.remove_value(name) {
+                    Ok(()) => {}
+                    Err(e) if missing(&e) => {}
+                    Err(e) => return Err(err(e)),
+                }
+            }
+        }
+        if let Some(aumid) = open(r"Software\Classes\AppUserModelId\cajonera")? {
+            for name in ["DisplayName", "IconUri"] {
+                match aumid.remove_value(name) {
                     Ok(()) => {}
                     Err(e) if missing(&e) => {}
                     Err(e) => return Err(err(e)),

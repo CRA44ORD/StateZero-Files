@@ -105,6 +105,28 @@ Root: HKCU; Subkey: "Software\Classes\DesktopBackground\Shell\StateZeroFiles\com
 Root: HKCU; Subkey: "Software\Classes\Directory\Background\Shell\StateZeroFiles"; ValueType: string; ValueName: ""; ValueData: "Open in StateZero Files"; Tasks: defaultfilemanager; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\Directory\Background\Shell\StateZeroFiles"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#AppExeName}"",0"; Tasks: defaultfilemanager
 Root: HKCU; Subkey: "Software\Classes\Directory\Background\Shell\StateZeroFiles\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" ""%V"""; Tasks: defaultfilemanager
+Root: HKCU; Subkey: "Software\Classes\DesktopBackground\Shell\StateZeroFilesNewFolder"; ValueType: string; ValueName: ""; ValueData: "New folder in StateZero Files"; Tasks: defaultfilemanager; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\DesktopBackground\Shell\StateZeroFilesNewFolder"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#AppExeName}"",0"; Tasks: defaultfilemanager
+Root: HKCU; Subkey: "Software\Classes\DesktopBackground\Shell\StateZeroFilesNewFolder\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" --new-folder ""%V"""; Tasks: defaultfilemanager
+Root: HKCU; Subkey: "Software\Classes\DesktopBackground\Shell\StateZeroFilesNewFile"; ValueType: string; ValueName: ""; ValueData: "New file in StateZero Files"; Tasks: defaultfilemanager; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\DesktopBackground\Shell\StateZeroFilesNewFile"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#AppExeName}"",0"; Tasks: defaultfilemanager
+Root: HKCU; Subkey: "Software\Classes\DesktopBackground\Shell\StateZeroFilesNewFile\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" --new-file ""%V"""; Tasks: defaultfilemanager
+Root: HKCU; Subkey: "Software\Classes\Directory\Background\Shell\StateZeroFilesNewFolder"; ValueType: string; ValueName: ""; ValueData: "New folder in StateZero Files"; Tasks: defaultfilemanager; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\Directory\Background\Shell\StateZeroFilesNewFolder"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#AppExeName}"",0"; Tasks: defaultfilemanager
+Root: HKCU; Subkey: "Software\Classes\Directory\Background\Shell\StateZeroFilesNewFolder\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" --new-folder ""%V"""; Tasks: defaultfilemanager
+Root: HKCU; Subkey: "Software\Classes\Directory\Background\Shell\StateZeroFilesNewFile"; ValueType: string; ValueName: ""; ValueData: "New file in StateZero Files"; Tasks: defaultfilemanager; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\Directory\Background\Shell\StateZeroFilesNewFile"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#AppExeName}"",0"; Tasks: defaultfilemanager
+Root: HKCU; Subkey: "Software\Classes\Directory\Background\Shell\StateZeroFilesNewFile\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" --new-file ""%V"""; Tasks: defaultfilemanager
+; Restore the Folder entry in the desktop's New submenu where Windows 11
+; dropped it (mirrors the documented Folder template values).
+Root: HKCU; Subkey: "Software\Classes\Folder\ShellNew"; ValueType: string; ValueName: "ItemName"; ValueData: "@shell32.dll,-30396"; Tasks: defaultfilemanager; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\Folder\ShellNew"; ValueType: string; ValueName: "MenuText"; ValueData: "@shell32.dll,-30317"; Tasks: defaultfilemanager; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\Folder\ShellNew"; ValueType: string; ValueName: "NonLFNFileSpec"; ValueData: "@shell32.dll,-30319"; Tasks: defaultfilemanager; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\Folder\ShellNew"; ValueType: string; ValueName: "Directory"; ValueData: ""; Tasks: defaultfilemanager; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\Folder\ShellNew"; ValueType: string; ValueName: "IconPath"; ValueData: "%SystemRoot%\system32\shell32.dll,3"; Tasks: defaultfilemanager; Flags: uninsdeletevalue
+; Taskbar identity: jump-list display name and icon for our AppUserModelID.
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\cajonera"; ValueType: string; ValueName: "DisplayName"; ValueData: "StateZero Files"; Tasks: defaultfilemanager; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\cajonera"; ValueType: string; ValueName: "IconUri"; ValueData: "{app}\{#AppExeName}"; Tasks: defaultfilemanager
 
 [Files]
 Source: "..\target\release\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion

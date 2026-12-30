@@ -619,6 +619,11 @@ pub struct AppState {
     /// OS dark-mode the window/taskbar icon was last set for, so the view
     /// re-applies `set_app_icon` only when Windows flips its theme.
     pub app_icon_dark: Cell<Option<bool>>,
+    /// Creation dialog requested on the command line (`--new-folder` /
+    /// `--new-file`), opened once startup has landed in its folder.
+    pub pending_create: Option<crate::views::shell::NameKind>,
+    /// Whether the taskbar jump list has been installed for this run.
+    pub jump_list_set: bool,
     /// Last window size in logical points seen by the view: it bounds the in-window
     /// context menu and places the native one.
     pub window_size: Cell<(f32, f32)>,

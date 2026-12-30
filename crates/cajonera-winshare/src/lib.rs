@@ -140,6 +140,24 @@ pub fn named_pipe_lines(
     Ok(lines)
 }
 
+/// Give this process the given AppUserModelID (the identity its taskbar
+/// button and jump list belong to), so the shell resolves it through
+/// `HKCU\Software\Classes\AppUserModelId\<id>` — including the registered
+/// `DisplayName` and `IconUri` — instead of guessing from the executable.
+/// Best-effort: fails (ignored) when a packaged identity is already set.
+#[cfg(windows)]
+pub fn set_app_user_model_id(id: &str) {
+    use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+    use windows::core::PCWSTR;
+    let wide: Vec<u16> = id.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: `wide` is a NUL-terminated wide string kept alive for the call.
+    let _ = unsafe { SetCurrentProcessExplicitAppUserModelID(PCWSTR(wide.as_ptr())) };
+}
+
+/// Non-Windows stub: no AppUserModelID outside Windows.
+#[cfg(not(windows))]
+pub fn set_app_user_model_id(_id: &str) {}
+
 /// Non-Windows stub: named pipes are a Windows transport here.
 #[cfg(not(windows))]
 pub fn named_pipe_lines(

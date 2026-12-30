@@ -980,7 +980,7 @@ pub(crate) fn discover_sidebar() -> sidebar::SidebarView {
 use self::path::{folder_label, path_segments};
 pub(crate) use keys::{
     activate_pane, focus_file_view, focus_new_tab, open_context_menu, open_folder_view_menu,
-    open_rename_dialog,
+    open_name_dialog, open_rename_dialog,
 };
 pub use keys::{close_breadcrumb_overflow, close_overflow};
 pub(crate) use layout::pane_drag_source;

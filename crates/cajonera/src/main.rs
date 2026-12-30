@@ -41,6 +41,12 @@ fn main() {
         return;
     }
     init_tracing();
+    // Taskbar identity before any window exists: the jump list and taskbar
+    // button belong to this AppUserModelID, whose registered DisplayName /
+    // IconUri (set with the default-file-manager integration) the shell
+    // reads for the jump-list header icon.
+    #[cfg(windows)]
+    cajonera_winshare::set_app_user_model_id("cajonera");
     // Window icon (title bar, taskbar, Alt+Tab): Rune does not load the
     // executable's icon on its own, so pass the embedded 256px product PNG
     // before `run` opens any window.
