@@ -726,6 +726,7 @@ fn entry(
 pub(super) fn in_window(
     menu: &MenuView,
     search: &MenuSearch,
+    open_submenu: Option<super::submenu::Open>,
     window_height: f32,
     appearance: theme::Appearance,
 ) -> El {
@@ -745,6 +746,18 @@ pub(super) fn in_window(
         |index, el| {
             // Resting on an entry drives submenu hover timing, like the
             // native popup tree; a press runs (or opens the submenu) as before.
+            // The open entry also carries the anchor the in-window submenu
+            // hangs from, as `window_entry` does for the plain menu.
+            let el = if open_submenu.map(|open| open.parent) == Some(index) {
+                el.child(rune::el().key(super::submenu::ANCHOR).pin(
+                    Some(0.0),
+                    Some(-MENU_PAD),
+                    Some(0.0),
+                    Some(0.0),
+                ))
+            } else {
+                el
+            };
             let el = if menu.has_submenus() {
                 el.on_hover_change(move |s: &mut AppState, over, tx: &mut Tx| {
                     super::submenu::hover(s, index, over, tx);

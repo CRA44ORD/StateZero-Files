@@ -753,13 +753,14 @@ fn sync_submenu(state: &mut AppState) -> bool {
     let Some(host) = &mut floating.host else {
         return false;
     };
+    // The search popup is a native surface too: its submenu opens as a nested
+    // popup exactly like the plain popup's, only the parent entry cannot be
+    // marked open there (rewriting its kind would drop the search field).
     let shown = match floating.surface {
         Surface::Native {
             id,
             target: Target::ContextMenu { serial },
-        } if serial == overlays.menu_serial && overlays.menu_search.is_none() => {
-            overlays.menu.as_ref().map(|menu| (id, menu))
-        }
+        } if serial == overlays.menu_serial => overlays.menu.as_ref().map(|menu| (id, menu)),
         _ => None,
     };
     let Some((id, menu)) = shown else {
@@ -780,12 +781,14 @@ fn sync_submenu(state: &mut AppState) -> bool {
 
     let marked = (version, wanted.map(|(open, _)| open.parent));
     if floating.shown != marked {
-        host.update_popup_state(id, |popup: &mut MenuPopup| {
-            popup.kind = PopupKind::Context {
-                menu: menu.clone(),
-                open: marked.1,
-            };
-        });
+        if overlays.menu_search.is_none() {
+            host.update_popup_state(id, |popup: &mut MenuPopup| {
+                popup.kind = PopupKind::Context {
+                    menu: menu.clone(),
+                    open: marked.1,
+                };
+            });
+        }
         floating.shown = marked;
         changed = true;
     }

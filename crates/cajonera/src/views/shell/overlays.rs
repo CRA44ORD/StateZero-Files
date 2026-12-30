@@ -1402,7 +1402,9 @@ pub(super) fn context_menu(
 ) -> El {
     let has_submenus = menu.has_submenus();
     let surface = match search {
-        Some(search) => super::menu_search::in_window(menu, search, window_height, appearance),
+        Some(search) => {
+            super::menu_search::in_window(menu, search, submenu, window_height, appearance)
+        }
         None => {
             let max_h = menu_items_max_h(menu, window_height);
             menu_surface(menu, appearance, Some(max_h), |index, item| {

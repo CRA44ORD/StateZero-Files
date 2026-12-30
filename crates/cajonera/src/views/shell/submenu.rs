@@ -24,7 +24,7 @@ const SWITCH_DELAY: Duration = Duration::from_millis(240);
 /// A longer submenu scrolls. The half row shows that there is more.
 const MAX_ROWS: f32 = 12.5;
 /// Zero-size mark over the open entry that the submenu of an in-window menu hangs from.
-const ANCHOR: &str = "overlay/submenu/anchor";
+pub(super) const ANCHOR: &str = "overlay/submenu/anchor";
 
 /// The submenu on screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
