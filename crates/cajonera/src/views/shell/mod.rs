@@ -344,6 +344,16 @@ pub struct MenuItemView {
     pub keep_open: bool,
 }
 
+/// Titlebar icon bytes for a secondary window: the white mark under a dark
+/// appearance, the black one under a light appearance.
+pub(super) fn titlebar_icon(dark: bool) -> &'static [u8] {
+    if dark {
+        include_bytes!("../../../../../assets/icons/png-white/cajonera-64.png")
+    } else {
+        include_bytes!("../../../../../assets/icons/png/cajonera-64.png")
+    }
+}
+
 pub(super) fn settings_look(appearance: theme::Appearance) -> rune_settings::Look {
     let p = appearance.palette();
     rune_settings::Look {
@@ -1006,6 +1016,13 @@ mod tests {
         );
         let _ = rt.frame(0.0);
         rt
+    }
+
+    #[test]
+    fn titlebar_icon_follows_the_appearance() {
+        assert_ne!(titlebar_icon(true), titlebar_icon(false));
+        assert!(titlebar_icon(true).starts_with(b"\x89PNG"));
+        assert!(titlebar_icon(false).starts_with(b"\x89PNG"));
     }
 
     #[test]

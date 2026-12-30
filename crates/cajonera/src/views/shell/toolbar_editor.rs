@@ -11,7 +11,7 @@ use rune_kit::ScrollBar as _;
 
 use super::actions::{self, Action};
 use super::keys::focus_file_view;
-use super::settings_look;
+use super::{settings_look, titlebar_icon};
 use crate::i18n::{t, t_args};
 use crate::state::AppState;
 use crate::theme::{self, TYPE_CAPTION};
@@ -298,7 +298,7 @@ fn window_view(s: &AppState, cx: &mut rune::Cx<AppState>) -> El {
         chrome,
         rune_settings::show_controls(chrome, cx.is_full_screen()).then(|| cx.is_maximized()),
         &t("toolbar.title"),
-        include_bytes!("../../../../../assets/icons/png/cajonera-64.png"),
+        titlebar_icon(appearance.is_dark()),
         body(s, editor, appearance, true),
     )
 }

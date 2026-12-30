@@ -39,7 +39,23 @@ pub fn setup(state: &mut AppState, waker: Waker) {
 pub fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     // The OS appearance is only reachable from the view context at this Rune rev;
     // ThemeMode::System resolves against it in AppState::appearance.
-    state.system_dark.set(cx.system_dark());
+    let system_dark = cx.system_dark();
+    state.system_dark.set(system_dark);
+    // Windows' own icon resource cannot follow the theme, but the window
+    // icon Rune pushes to open windows can: swap it when Windows flips
+    // between light and dark (white mark on dark, black on light). A later
+    // `set_app_icon` replaces the earlier one and open windows update at once.
+    if state.app_icon_dark.get() != Some(system_dark) {
+        state.app_icon_dark.set(Some(system_dark));
+        let icon: &[u8] = if system_dark {
+            include_bytes!("../../../assets/icons/png-white/cajonera-256.png")
+        } else {
+            include_bytes!("../../../assets/icons/png/cajonera-256.png")
+        };
+        if let Err(error) = rune::set_app_icon(icon) {
+            eprintln!("cajonera: could not apply the application icon: {error}");
+        }
+    }
     state.window_size.set(cx.window_size());
     let insets = cx.chrome_insets();
     state.chrome_insets.set((

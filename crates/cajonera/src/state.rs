@@ -616,6 +616,9 @@ pub struct AppState {
     /// Last OS dark-mode value seen by the view (interior mutability: the view
     /// only gets `&AppState`).
     pub system_dark: Cell<bool>,
+    /// OS dark-mode the window/taskbar icon was last set for, so the view
+    /// re-applies `set_app_icon` only when Windows flips its theme.
+    pub app_icon_dark: Cell<Option<bool>>,
     /// Last window size in logical points seen by the view: it bounds the in-window
     /// context menu and places the native one.
     pub window_size: Cell<(f32, f32)>,

@@ -1995,7 +1995,7 @@ pub(super) fn window_view(s: &AppState, cx: &mut rune::Cx<AppState>) -> El {
         chrome,
         rune_settings::show_controls(chrome, cx.is_full_screen()).then(|| cx.is_maximized()),
         &title,
-        include_bytes!("../../../../../assets/icons/png/cajonera-64.png"),
+        titlebar_icon(a.is_dark()),
         view(s, a),
     )
 }
