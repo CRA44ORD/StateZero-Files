@@ -588,41 +588,39 @@ fn desktop_pipe() -> Option<String> {
 /// prefixed `unavailable:` (no client/pipe) or `failed:` (the client
 /// answered with a refusal, or never answered).
 pub fn send_desktop_command(command: &str, path: &Path) -> Result<String, String> {
-    use std::io::{BufRead, BufReader, Write};
-
     let Some(name) = desktop_pipe() else {
         return Err("unavailable: StateZero Cloud desktop pipe not found".to_owned());
     };
-    let pipe_path = format!(r"\\.\pipe\{name}");
-    let mut file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&pipe_path)
-        .map_err(|error| format!("unavailable: {error}"))?;
-    writeln!(file, "{command}:{}", path.display())
-        .map_err(|error| format!("unavailable: {error}"))?;
-    let mut reader = file
-        .try_clone()
-        .map_err(|error| format!("unavailable: {error}"))?;
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut line = String::new();
-        let mut buffered = BufReader::new(reader);
-        let _ = buffered.read_line(&mut line);
-        let _ = tx.send(line);
-        reader = buffered.into_inner();
-        drop(reader);
-    });
-    let line = rx
-        .recv_timeout(Duration::from_secs(3))
-        .ok()
-        .filter(|line| !line.trim().is_empty())
-        .ok_or_else(|| "failed: no response from the desktop client".to_owned())?;
-    let line = line.trim().to_owned();
-    if line.contains(":OK:") || line.starts_with(command) {
-        Ok(line)
+    let request = format!("{command}:{}\n", path.display());
+    let lines = cajonera_winshare::named_pipe_lines(
+        &name,
+        request.as_bytes(),
+        Duration::from_secs(3),
+        Duration::from_millis(250),
+    )
+    .map_err(|error| format!("unavailable: {error}"))?;
+    // The server may precede the reply with notification lines (it answers
+    // a fresh connection with REGISTER_PATH for the sync root), so the
+    // first line belonging to this command decides the outcome.
+    for line in &lines {
+        if let Some(outcome) = response_outcome(command, line) {
+            return outcome;
+        }
+    }
+    Err("failed: no response from the desktop client".to_owned())
+}
+
+/// Classify one reply line for `command`: `Some(Ok)` for its OK reply,
+/// `Some(Err)` for its refusal, `None` for unrelated notification lines
+/// the server interleaves (REGISTER_PATH and friends).
+fn response_outcome(command: &str, line: &str) -> Option<Result<String, String>> {
+    if !line.starts_with(&format!("{command}:")) {
+        return None;
+    }
+    if line.contains(":OK:") {
+        Some(Ok(line.to_owned()))
     } else {
-        Err(format!("failed:{line}"))
+        Some(Err(format!("failed:{line}")))
     }
 }
 
@@ -971,5 +969,24 @@ mod tests {
             "https://cloud.statezero.co/index.php/apps/files/files?dir=/StateZero/Code"
         );
         assert_eq!(percent_encode("a b.png"), "a%20b.png");
+    }
+
+    #[test]
+    fn desktop_replies_skip_notification_lines() {
+        // The server answers a fresh connection with REGISTER_PATH before
+        // the command's own reply; only the reply line decides the outcome.
+        assert_eq!(
+            response_outcome("SHARE", "REGISTER_PATH:C:\\StateZero"),
+            None
+        );
+        assert!(matches!(
+            response_outcome("SHARE", "SHARE:OK:C:\\StateZero\\f.txt"),
+            Some(Ok(_))
+        ));
+        assert!(matches!(
+            response_outcome("SHARE", "SHARE:NOTSYNCED:C:\\StateZero\\f.txt"),
+            Some(Err(_))
+        ));
+        assert_eq!(response_outcome("LOCK_FILE", "SHARE:OK:x"), None);
     }
 }

@@ -42,6 +42,118 @@ pub fn cursor_screen_position() -> Option<(i32, i32)> {
     None
 }
 
+/// One request/response round-trip with a Windows named pipe: connect to
+/// `\\.\pipe\<pipe_name>`, write `request`, then collect whole reply lines
+/// until the peer goes idle for `idle` (or `overall` elapses). This is the
+/// transport the StateZero Cloud desktop client's GUI socket uses, the
+/// same one its Explorer shell extension speaks.
+///
+/// Blocks: call it from a worker thread.
+#[cfg(windows)]
+pub fn named_pipe_lines(
+    pipe_name: &str,
+    request: &[u8],
+    overall: std::time::Duration,
+    idle: std::time::Duration,
+) -> io::Result<Vec<String>> {
+    use std::time::Instant;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_MODE, OPEN_EXISTING, ReadFile, WriteFile,
+    };
+    use windows::Win32::System::Pipes::PeekNamedPipe;
+    use windows::core::PCWSTR;
+
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+
+    struct PipeHandle(HANDLE);
+    impl Drop for PipeHandle {
+        fn drop(&mut self) {
+            // SAFETY: handle from CreateFileW below, closed exactly once here.
+            let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    let path_wide: Vec<u16> = format!(r"\\.\pipe\{pipe_name}")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: the pipe just failed to open does not exist or is busy; the
+    // path is a NUL-terminated wide string kept alive for the call.
+    let handle = unsafe {
+        CreateFileW(
+            PCWSTR(path_wide.as_ptr()),
+            GENERIC_READ | GENERIC_WRITE,
+            FILE_SHARE_MODE(0),
+            None,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        )
+    }
+    .map_err(|error| io::Error::new(io::ErrorKind::NotFound, error.to_string()))?;
+    let handle = PipeHandle(handle);
+
+    // SAFETY: `request` outlives the synchronous write.
+    unsafe {
+        WriteFile(handle.0, Some(request), None, None)
+            .map_err(|error| io::Error::new(io::ErrorKind::BrokenPipe, error.to_string()))?;
+    }
+
+    let deadline = Instant::now() + overall;
+    let mut last_data = Instant::now();
+    let mut pending: Vec<u8> = Vec::new();
+    let mut lines: Vec<String> = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        while let Some(pos) = pending.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = pending.drain(..=pos).collect();
+            lines.push(String::from_utf8_lossy(&line).trim().to_owned());
+        }
+        let now = Instant::now();
+        if now >= deadline || (!lines.is_empty() && now.duration_since(last_data) >= idle) {
+            break;
+        }
+        let mut available: u32 = 0;
+        // SAFETY: null buffer with only the available-count out-pointer, per
+        // the PeekNamedPipe contract.
+        let peeked = unsafe { PeekNamedPipe(handle.0, None, 0, None, Some(&mut available), None) };
+        if peeked.is_err() || available == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            continue;
+        }
+        let to_read = (available as usize).min(chunk.len());
+        let mut read: u32 = 0;
+        // SAFETY: `chunk` is exclusively borrowed for the synchronous read
+        // and `read` is a valid out-pointer.
+        let result =
+            unsafe { ReadFile(handle.0, Some(&mut chunk[..to_read]), Some(&mut read), None) };
+        match result {
+            Ok(()) if read > 0 => {
+                pending.extend_from_slice(&chunk[..read as usize]);
+                last_data = Instant::now();
+            }
+            _ => std::thread::sleep(std::time::Duration::from_millis(10)),
+        }
+    }
+    Ok(lines)
+}
+
+/// Non-Windows stub: named pipes are a Windows transport here.
+#[cfg(not(windows))]
+pub fn named_pipe_lines(
+    _pipe_name: &str,
+    _request: &[u8],
+    _overall: std::time::Duration,
+    _idle: std::time::Duration,
+) -> io::Result<Vec<String>> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "named pipe client is only available on Windows",
+    ))
+}
+
 /// The shell's thumbnail for `path` (the one Explorer shows), as `(width, height, rgba)`
 /// fitting a `max_edge` square. Fails when no thumbnail provider handles the file.
 ///
@@ -450,6 +562,42 @@ mod imp {
         fn empty_selection_is_rejected() {
             let err = share_paths(&[]).expect_err("empty paths must error");
             assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        }
+
+        /// Talks to the running StateZero Cloud desktop client over its GUI
+        /// pipe with a read-only menu-title query. Ignored by default: it
+        /// needs the desktop app running (skips silently when absent).
+        #[test]
+        #[ignore = "needs the running StateZero Cloud desktop client"]
+        fn named_pipe_lines_talks_to_the_desktop_client() {
+            use std::time::Duration;
+            let user = std::env::var("USERNAME").unwrap_or_default();
+            let suffix = format!("-{user}");
+            let pipe = std::fs::read_dir(r"\\.\pipe")
+                .ok()
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|entry| entry.file_name().to_str().map(str::to_owned))
+                .filter(|name| name.to_lowercase().contains("cloud") && name.ends_with(&suffix))
+                .min();
+            let Some(pipe) = pipe else {
+                eprintln!("no cloud desktop pipe; skipping");
+                return;
+            };
+            let lines = crate::named_pipe_lines(
+                &pipe,
+                b"SHARE_MENU_TITLE:C:\\\n",
+                Duration::from_secs(3),
+                Duration::from_millis(250),
+            )
+            .expect("pipe round-trip");
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line.starts_with("SHARE_MENU_TITLE:")),
+                "unexpected reply: {lines:?}"
+            );
         }
     }
 }
