@@ -21,8 +21,9 @@ use crate::theme;
 const OPEN_DELAY: Duration = Duration::from_millis(110);
 /// The same while another submenu is open: enough to cross other entries on the way to it.
 const SWITCH_DELAY: Duration = Duration::from_millis(240);
-/// A longer submenu scrolls. The half row shows that there is more.
-const MAX_ROWS: f32 = 12.5;
+/// A longer submenu scrolls. The half row shows that there is more. Sized
+/// to fit a full cloud submenu (actions, colors, reset) without scrolling.
+const MAX_ROWS: f32 = 16.5;
 /// Zero-size mark over the open entry that the submenu of an in-window menu hangs from.
 pub(super) const ANCHOR: &str = "overlay/submenu/anchor";
 

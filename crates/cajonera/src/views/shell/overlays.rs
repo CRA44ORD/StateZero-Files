@@ -1505,7 +1505,7 @@ pub(super) fn menu_surface(
     max_h: Option<f32>,
     item: impl Fn(usize, &MenuItemView) -> El,
 ) -> El {
-    surface("overlay/menu", menu, appearance, max_h, item)
+    surface("overlay/menu", menu, appearance, max_h, true, item)
         .focusable(true)
         .autofocus()
         // Drawn outside the border, it would show at the corners of the native popup.
@@ -1519,11 +1519,15 @@ pub(super) fn submenu_surface(
     max_h: Option<f32>,
     item: impl Fn(usize, &MenuItemView) -> El,
 ) -> El {
+    // Submenus scroll without a visible bar: the half-row peek at the cap
+    // already hints there is more, and a bar inside a cascading popup looks
+    // like clutter next to its parent menu.
     surface(
         "overlay/submenu",
         menu,
         appearance,
         max_h,
+        false,
         |index, entry| {
             let row = item(index, entry);
             if entry.separator {
@@ -1541,6 +1545,7 @@ fn surface(
     menu: &MenuView,
     appearance: theme::Appearance,
     max_h: Option<f32>,
+    scrollbar: bool,
     item: impl Fn(usize, &MenuItemView) -> El,
 ) -> El {
     let p = appearance.palette();
@@ -1568,19 +1573,22 @@ fn surface(
         Some(max_h) => items.max_h(max_h).shrink().min_h(0.0),
         None => items.w_full().grow(1.0).min_h(0.0),
     };
-    m.child(
+    let items = items
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .children(
+            menu.items
+                .iter()
+                .enumerate()
+                .map(|(index, entry)| item(index, entry)),
+        );
+    let items = if scrollbar {
+        items.scroll_bar_styled(p.scroll_bar_style())
+    } else {
         items
-            .scroll(ScrollSpec {
-                stick_bottom: false,
-            })
-            .children(
-                menu.items
-                    .iter()
-                    .enumerate()
-                    .map(|(index, entry)| item(index, entry)),
-            )
-            .scroll_bar_styled(p.scroll_bar_style()),
-    )
+    };
+    m.child(items)
 }
 
 /// Natural size of `menu` as [`menu_surface`] lays it out: a native popup needs it
