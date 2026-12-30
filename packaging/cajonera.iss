@@ -165,16 +165,16 @@ chinesetraditional.SetDefaultFileManager=將 StateZero Files 設為預設檔案�
 japanese.SetDefaultFileManager=StateZero Files を既定のファイルマネージャーに設定（フォルダーとドライブ）
 korean.SetDefaultFileManager=StateZero Files를 기본 파일 관리자로 설정(폴더 및 드라이브)
 
-english.OpenWithStateZero Files=Open with StateZero Files
-spanish.OpenWithStateZero Files=Abrir con StateZero Files
-french.OpenWithStateZero Files=Ouvrir avec StateZero Files
-german.OpenWithStateZero Files=Mit StateZero Files öffnen
-italian.OpenWithStateZero Files=Apri con StateZero Files
-brazilianportuguese.OpenWithStateZero Files=Abrir com o StateZero Files
-chinesesimplified.OpenWithStateZero Files=使用 StateZero Files 打开
-chinesetraditional.OpenWithStateZero Files=使用 StateZero Files 開啟
-japanese.OpenWithStateZero Files=StateZero Files で開く
-korean.OpenWithStateZero Files=StateZero Files로 열기
+english.OpenWithCajonera=Open in StateZero Files
+spanish.OpenWithCajonera=Abrir con StateZero Files
+french.OpenWithCajonera=Ouvrir avec StateZero Files
+german.OpenWithCajonera=Mit StateZero Files öffnen
+italian.OpenWithCajonera=Apri con StateZero Files
+brazilianportuguese.OpenWithCajonera=Abrir com o StateZero Files
+chinesesimplified.OpenWithCajonera=使用 StateZero Files 打开
+chinesetraditional.OpenWithCajonera=使用 StateZero Files 開啟
+japanese.OpenWithCajonera=StateZero Files で開く
+korean.OpenWithCajonera=StateZero Files로 열기
 
 [Run]
 Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; Description: "{cm:RunOpenApp}"; Flags: postinstall nowait skipifsilent unchecked
