@@ -1,22 +1,29 @@
-//! StateZero Cloud (Nextcloud) presentation layer.
+//! StateZero Cloud (Nextcloud desktop client) presentation layer.
 //!
-//! The desktop cloud client keeps [`CloudConfig::root`](cajonera_core::config::CloudConfig::root)
-//! in sync; this module only *shows* that state in the file views:
+//! The desktop client already owns the account and the syncing; like
+//! Explorer's overlay icons, this module reads the client's local sync
+//! journal (`.sync_*.db` in the cloud root) read-only to show each item's
+//! state, and takes the server file id for web links from the same rows.
+//! No credentials live here.
 //!
 //! - an outlined status icon beside (or on) every cloud file and folder — a
-//!   circled check when synced, a rotating refresh arc while the watcher
-//!   reports the item has just appeared or changed;
-//! - a "StateZero Cloud" context-menu submenu (open in browser, copy link,
-//!   share, per-item icon color) backed by a WebDAV lookup of the item's
-//!   Nextcloud file id, with a plain folder URL as fallback.
+//!   circled check when the journal knows the item at its current
+//!   size/modtime, a rotating refresh arc while it is uploading,
+//!   downloading, changed locally, or just appeared, a circled cross when
+//!   the journal blacklists it, and an outlined cloud-slash when the
+//!   journal does not know it at all;
+//! - a "StateZero Cloud" context-menu submenu (open in browser, copy
+//!   internal link, share, per-item icon color) whose URLs use the journal's
+//!   file id (`…/apps/files/files/{id}?dir=…&editing=false&openfile=true`),
+//!   falling back to the folder URL when the id is not in the journal.
 //!
-//! Sync state is visual only: a folder's first listing is the baseline
-//! (everything already synced), later arrivals/changes spin for
-//! [`SYNC_SPIN`] and then settle to synced.
+//! Without a readable journal (client not installed) the watcher-only
+//! behaviour remains: a folder's first listing baselines (everything
+//! synced), later arrivals/changes spin for [`SYNC_SPIN`] and settle.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use cajonera_core::FileEntry;
@@ -27,7 +34,8 @@ use crate::state::AppState;
 use crate::theme::Palette;
 
 /// How long a new or changed cloud item shows the syncing arc before it
-/// settles to the synced check.
+/// settles (only observable without a journal; with one, the journal entry
+/// settling is the signal).
 pub const SYNC_SPIN: Duration = Duration::from_secs(2);
 
 /// What the background link job should do with the resolved URL.
@@ -38,6 +46,32 @@ pub enum CloudJobKind {
     CopyLink,
 }
 
+/// One file row of the desktop client's sync journal.
+#[derive(Clone, Debug)]
+pub struct JournalFile {
+    /// Numeric server file id, parsed from the journal's fileid string.
+    pub numeric_id: Option<String>,
+    pub size: i64,
+    pub modtime: i64,
+}
+
+/// A snapshot of the desktop client's sync journal, keyed by cloud-relative
+/// paths with forward slashes (the journal's own `path` format).
+#[derive(Clone, Debug, Default)]
+pub struct JournalSnapshot {
+    pub files: HashMap<String, JournalFile>,
+    /// Paths currently uploading (`uploadinfo`).
+    pub uploading: HashSet<String>,
+    /// Paths currently downloading (`downloadinfo`).
+    pub downloading: HashSet<String>,
+    /// Paths the client gave up on (`blacklist`).
+    pub errors: HashSet<String>,
+}
+
+/// Identity of the journal files a snapshot was loaded from: the database
+/// path plus (length, modified) of the database and its WAL sidecar.
+pub type JournalSig = (PathBuf, u64, Option<SystemTime>, u64, Option<SystemTime>);
+
 /// Live sync presentation state for the current window.
 #[derive(Clone, Debug, Default)]
 pub struct CloudSync {
@@ -47,6 +81,8 @@ pub struct CloudSync {
     seen: HashMap<PathBuf, (Option<u64>, Option<SystemTime>)>,
     /// Paths currently showing the syncing arc, with when they started.
     syncing: HashMap<PathBuf, Instant>,
+    /// Latest journal snapshot loaded from the desktop client, if any.
+    pub journal: Option<Arc<JournalSnapshot>>,
 }
 
 /// Presentation status of one cloud item.
@@ -55,6 +91,10 @@ pub enum CloudStatus {
     Synced,
     /// Started syncing at this instant (drives the rotating arc).
     Syncing(Instant),
+    /// The journal blacklisted this path (last sync attempt failed).
+    Error,
+    /// The journal does not know this path (never synced / excluded).
+    NotSynced,
 }
 
 impl CloudSync {
@@ -91,19 +131,61 @@ impl CloudSync {
         false
     }
 
-    /// Status of `path` while it spins, `Some(Synced)` for tracked cloud
-    /// items at rest, `None` for anything not (yet) tracked.
-    pub fn status(&self, path: &Path) -> Option<CloudStatus> {
-        if let Some(&started) = self.syncing.get(path) {
-            Some(CloudStatus::Syncing(started))
-        } else if self.seen.contains_key(path) {
-            Some(CloudStatus::Synced)
-        } else {
-            None
+    /// Status of `entry`: the journal decides when one is loaded (transfer
+    /// tables first, then the fingerprint against the journal row, then
+    /// absence), the watcher decides otherwise.
+    pub fn status(
+        &self,
+        config: &CloudConfig,
+        entry: &FileEntry,
+        now: Instant,
+    ) -> Option<CloudStatus> {
+        if !config.is_cloud_path(&entry.path) {
+            return None;
+        }
+        let spinning_since = self.syncing.get(&entry.path).copied();
+        let Some(journal) = &self.journal else {
+            return Some(match spinning_since {
+                Some(started) => CloudStatus::Syncing(started),
+                None => CloudStatus::Synced,
+            });
+        };
+        let rel = relative_key(config, &entry.path)?;
+        if journal.uploading.contains(&rel) || journal.downloading.contains(&rel) {
+            return Some(CloudStatus::Syncing(spinning_since.unwrap_or(now)));
+        }
+        if journal.errors.contains(&rel) {
+            return Some(CloudStatus::Error);
+        }
+        match journal.files.get(&rel) {
+            Some(record) => {
+                let size_differs = record.size >= 0
+                    && entry.size.is_some()
+                    && record.size != entry.size.unwrap() as i64;
+                let modified_differs = match entry.modified {
+                    Some(modified) => modified
+                        .duration_since(SystemTime::UNIX_EPOCH)
+                        .map(|d| d.as_secs() as i64)
+                        .ok()
+                        .is_some_and(|secs| record.modtime > 0 && secs != record.modtime),
+                    None => false,
+                };
+                if size_differs || modified_differs {
+                    Some(CloudStatus::Syncing(spinning_since.unwrap_or(now)))
+                } else {
+                    Some(CloudStatus::Synced)
+                }
+            }
+            None => Some(match spinning_since {
+                Some(started) => CloudStatus::Syncing(started),
+                None => CloudStatus::NotSynced,
+            }),
         }
     }
 
-    /// Drop items whose spin has finished; returns whether anything settled.
+    /// Drop watcher spins whose window has finished; returns whether
+    /// anything settled. Journal-backed states settle on their own when a
+    /// fresher snapshot lands.
     pub fn promote(&mut self, now: Instant) -> bool {
         let before = self.syncing.len();
         self.syncing
@@ -115,12 +197,164 @@ impl CloudSync {
     pub fn any_syncing(&self) -> bool {
         !self.syncing.is_empty()
     }
+}
 
-    /// Whether `path` is spinning right now (for tests and the poll loop).
-    #[cfg(test)]
-    pub fn is_syncing(&self, path: &Path) -> bool {
-        self.syncing.contains_key(path)
+/// Journal-format relative key for a cloud path: `StateZero/Code/logo.png`.
+fn relative_key(config: &CloudConfig, path: &Path) -> Option<String> {
+    let relative = config.relative_path(path)?;
+    let mut key = String::new();
+    for component in relative.components() {
+        if !key.is_empty() {
+            key.push('/');
+        }
+        key.push_str(&component.as_os_str().to_string_lossy());
     }
+    Some(key)
+}
+
+/// The journal database the desktop client keeps in `root`, newest first:
+/// `.sync_*.db` (current clients) or the legacy `.csync_journal`.
+pub fn find_journal_db(root: &Path) -> Option<PathBuf> {
+    let read = std::fs::read_dir(root).ok()?;
+    let mut candidates: Vec<PathBuf> = read
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name().is_some_and(|name| {
+                let name = name.to_string_lossy();
+                (name.starts_with(".sync_") && name.ends_with(".db")) || name == ".csync_journal"
+            })
+        })
+        .collect();
+    candidates.sort_by_key(|path| {
+        std::fs::metadata(path)
+            .and_then(|meta| meta.modified())
+            .unwrap_or(SystemTime::UNIX_EPOCH)
+    });
+    candidates.pop()
+}
+
+/// Signature of the journal `db` (and its `-wal` sidecar) for change checks.
+pub fn journal_signature(db: &Path) -> Option<JournalSig> {
+    fn stamp(path: &Path) -> (u64, Option<SystemTime>) {
+        std::fs::metadata(path)
+            .map(|meta| (meta.len(), meta.modified().ok()))
+            .unwrap_or_default()
+    }
+    let (len, modified) = stamp(db);
+    if len == 0 && modified.is_none() {
+        return None;
+    }
+    let wal = PathBuf::from(format!("{}-wal", db.display()));
+    let (wal_len, wal_modified) = stamp(&wal);
+    Some((db.to_path_buf(), len, modified, wal_len, wal_modified))
+}
+
+/// Load the journal snapshot for `root` (blocking; call off the UI thread).
+/// The client keeps the database open in WAL mode, so a consistent copy of
+/// the db (+ wal + shm) is queried in a temp file and then removed — the
+/// same read-only cooperation its own Explorer extension relies on.
+pub fn load_journal(root: &Path) -> Option<Arc<JournalSnapshot>> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    let db = find_journal_db(root)?;
+    let stamp = SEQ.fetch_add(1, Ordering::Relaxed);
+    let copy = std::env::temp_dir().join(format!(
+        "statezero-journal-{}-{}.db",
+        std::process::id(),
+        stamp
+    ));
+    let copied = copy_with_sidecars(&db, &copy);
+    let snapshot = copied.then(|| read_snapshot(&copy)).flatten().map(Arc::new);
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", copy.display()));
+    }
+    snapshot
+}
+
+fn copy_with_sidecars(db: &Path, copy: &Path) -> bool {
+    if std::fs::copy(db, copy).is_err() {
+        return false;
+    }
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = PathBuf::from(format!("{}{suffix}", db.display()));
+        if sidecar.exists() {
+            let _ = std::fs::copy(
+                &sidecar,
+                PathBuf::from(format!("{}{suffix}", copy.display())),
+            );
+        }
+    }
+    true
+}
+
+fn read_snapshot(db: &Path) -> Option<JournalSnapshot> {
+    let conn = rusqlite::Connection::open(db).ok()?;
+    let mut snapshot = JournalSnapshot::default();
+    // Current clients call the file index `metadata`; older ones `fileindex`.
+    // (path, fileid, filesize, modtime)
+    let file_query = "SELECT path, fileid, filesize, modtime FROM ";
+    let mut loaded = false;
+    for table in ["metadata", "fileindex"] {
+        let Ok(mut stmt) = conn.prepare(&format!("{file_query}{table}")) else {
+            continue;
+        };
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0).unwrap_or_default(),
+                row.get::<_, String>(1).unwrap_or_default(),
+                row.get::<_, i64>(2).unwrap_or(-1),
+                row.get::<_, i64>(3).unwrap_or(0),
+            ))
+        });
+        let Ok(rows) = rows else { continue };
+        for row in rows.flatten() {
+            let (path, fileid, size, modtime) = row;
+            snapshot.files.insert(
+                path,
+                JournalFile {
+                    numeric_id: parse_numeric_id(&fileid),
+                    size,
+                    modtime,
+                },
+            );
+        }
+        loaded = true;
+        break;
+    }
+    if !loaded {
+        return None;
+    }
+    for (table, target) in [
+        ("uploadinfo", &mut snapshot.uploading),
+        ("downloadinfo", &mut snapshot.downloading),
+        ("blacklist", &mut snapshot.errors),
+    ] {
+        let Ok(mut stmt) = conn.prepare(&format!("SELECT path FROM {table}")) else {
+            continue;
+        };
+        let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) else {
+            continue;
+        };
+        target.extend(rows.flatten());
+    }
+    Some(snapshot)
+}
+
+/// The server's numeric file id out of a journal fileid (`00335533oc…` ->
+/// `335533`), the form the files app URL takes.
+fn parse_numeric_id(fileid: &str) -> Option<String> {
+    let digits: String = fileid.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    let trimmed = digits.trim_start_matches('0');
+    Some(if trimmed.is_empty() {
+        "0".to_owned()
+    } else {
+        trimmed.to_owned()
+    })
 }
 
 /// The configured cloud settings, or the defaults before a config loads.
@@ -131,8 +365,8 @@ pub fn config_of(s: &AppState) -> CloudConfig {
 }
 
 /// Outlined status icon for a cloud entry, `None` outside the cloud root.
-/// Color: the per-item manual color when set, else the palette accent for
-/// synced and the muted text color while syncing.
+/// Color: the per-item manual color when set, else accent (synced), muted
+/// (syncing / not synced) or danger (journal error).
 pub fn status_icon(
     sync: &CloudSync,
     config: &CloudConfig,
@@ -140,27 +374,24 @@ pub fn status_icon(
     palette: &Palette,
     size: f32,
 ) -> Option<El> {
-    if !config.is_cloud_path(&entry.path) {
-        return None;
-    }
-    let status = sync.status(&entry.path).unwrap_or(CloudStatus::Synced);
-    let (spinning, since) = match status {
-        CloudStatus::Synced => (false, None),
-        CloudStatus::Syncing(started) => (true, Some(started)),
+    let status = sync.status(config, entry, Instant::now())?;
+    let kind = match status {
+        CloudStatus::Synced => BadgeKind::Synced,
+        CloudStatus::Syncing(_) => BadgeKind::Syncing,
+        CloudStatus::Error => BadgeKind::Error,
+        CloudStatus::NotSynced => BadgeKind::NotSynced,
     };
     let hex = config
         .icon_color_for(&entry.path)
         .map(str::to_owned)
-        .unwrap_or_else(|| {
-            if spinning {
-                palette.text_muted.to_hex_rgb()
-            } else {
-                palette.accent.to_hex_rgb()
-            }
+        .unwrap_or_else(|| match kind {
+            BadgeKind::Synced => palette.accent.to_hex_rgb(),
+            BadgeKind::Error => palette.danger.to_hex_rgb(),
+            _ => palette.text_muted.to_hex_rgb(),
         });
-    let pixels = badge_pixels(spinning, &hex)?;
+    let pixels = badge_pixels(kind, &hex)?;
     let mut icon = el().size(size, size).pixels_fit(&pixels, SurfaceFit::Fit);
-    if let Some(started) = since {
+    if let CloudStatus::Syncing(started) = status {
         // One full turn per spin window keeps the arc visibly moving.
         let turns = started.elapsed().as_secs_f32() / SYNC_SPIN.as_secs_f32();
         icon = icon.rotate(turns * std::f32::consts::TAU);
@@ -168,17 +399,32 @@ pub fn status_icon(
     Some(icon)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum BadgeKind {
+    Synced,
+    Syncing,
+    Error,
+    NotSynced,
+}
+
 const SYNCED_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"{color}\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"m8.5 12.4 2.4 2.4 4.6-5.1\"/></svg>";
 const SYNCING_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"{color}\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M3 12a9 9 0 1 0 9-9 9.8 9.8 0 0 0-6.7 2.7L3 8\"/><path d=\"M3 3v5h5\"/></svg>";
+const ERROR_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"{color}\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"m9 9 6 6M15 9l-6 6\"/></svg>";
+const NOT_SYNCED_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"{color}\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M4 4l16 16\"/><path d=\"M17.5 19h-11a4 4 0 0 1-.9-7.9 7 7 0 0 1 13-.1 4.5 4.5 0 0 1-1.1 8Z\"/></svg>";
 
-fn badge_pixels(spinning: bool, hex: &str) -> Option<Pixels> {
-    static CACHE: OnceLock<Mutex<HashMap<(bool, String), Pixels>>> = OnceLock::new();
+fn badge_pixels(kind: BadgeKind, hex: &str) -> Option<Pixels> {
+    static CACHE: OnceLock<Mutex<HashMap<(BadgeKind, String), Pixels>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Mutex::default);
-    let key = (spinning, hex.to_owned());
+    let key = (kind, hex.to_owned());
     if let Some(pixels) = cache.lock().ok()?.get(&key) {
         return Some(pixels.clone());
     }
-    let template = if spinning { SYNCING_SVG } else { SYNCED_SVG };
+    let template = match kind {
+        BadgeKind::Synced => SYNCED_SVG,
+        BadgeKind::Syncing => SYNCING_SVG,
+        BadgeKind::Error => ERROR_SVG,
+        BadgeKind::NotSynced => NOT_SYNCED_SVG,
+    };
     let svg = template.replace("{color}", hex);
     let (width, height, rgba) = cajonera_core::thumb::rasterize_bundled_svg(&svg, 64)?;
     let pixels = Pixels::from_rgba(width, height, rgba);
@@ -186,25 +432,22 @@ fn badge_pixels(spinning: bool, hex: &str) -> Option<Pixels> {
     Some(pixels)
 }
 
-/// Resolve the Nextcloud web URL for a cloud path. With credentials this asks
-/// the server (one WebDAV `PROPFIND`) for the file's numeric id, which the
-/// files app needs to open the item directly:
-///
+/// Resolve the Nextcloud web URL for a cloud path from the journal snapshot:
 /// `{web_base}/index.php/apps/files/files/{id}?dir={dir}&editing=false&openfile=true`
-///
-/// Without credentials (or when the lookup fails) it falls back to the
-/// folder view URL for the item's parent directory. Blocking; call off the
-/// UI thread.
-pub fn resolve_url(config: &CloudConfig, path: &Path) -> String {
+/// when the journal knows the item's file id, else the folder view URL for
+/// its parent directory.
+pub fn resolve_url(config: &CloudConfig, path: &Path, journal: Option<&JournalSnapshot>) -> String {
     let base = config.web_base.trim_end_matches('/');
     let relative = config.relative_path(path).unwrap_or_default();
-    let dir_relative = relative.parent().map(Path::to_path_buf);
-    let dav_relative = relative.clone();
-    let dir = server_path(dir_relative.as_deref());
-    if let Some(id) = lookup_file_id(config, &dav_relative) {
-        format!("{base}/index.php/apps/files/files/{id}?dir={dir}&editing=false&openfile=true")
-    } else {
-        format!("{base}/index.php/apps/files/files?dir={dir}")
+    let dir = server_path(relative.parent());
+    let id = relative_key(config, path)
+        .and_then(|rel| journal?.files.get(&rel))
+        .and_then(|record| record.numeric_id.as_deref());
+    match id {
+        Some(id) => {
+            format!("{base}/index.php/apps/files/files/{id}?dir={dir}&editing=false&openfile=true")
+        }
+        None => format!("{base}/index.php/apps/files/files?dir={dir}"),
     }
 }
 
@@ -222,66 +465,6 @@ fn server_path(relative_dir: Option<&Path>) -> String {
         out.push_str(&percent_encode(&component.as_os_str().to_string_lossy()));
     }
     out
-}
-
-fn lookup_file_id(config: &CloudConfig, dav_relative: &Path) -> Option<String> {
-    if config.username.is_empty() || config.app_password.is_empty() {
-        return None;
-    }
-    let base = config.web_base.trim_end_matches('/');
-    let mut url = format!(
-        "{base}/remote.php/dav/files/{}",
-        percent_encode(&config.username)
-    );
-    for component in dav_relative.components() {
-        url.push('/');
-        url.push_str(&percent_encode(&component.as_os_str().to_string_lossy()));
-    }
-    propfind(&config.username, &config.app_password, &url).and_then(|body| parse_oc_id(&body))
-}
-
-/// One WebDAV `PROPFIND` (Depth 0) via the system `curl` (shipped with
-/// Windows, macOS and most Linux installs), which handles TLS for us.
-/// Credentials travel in the `-K` config fed on stdin, never in argv.
-fn propfind(username: &str, password: &str, url: &str) -> Option<String> {
-    use std::io::Write;
-    let mut child = std::process::Command::new("curl")
-        .args(["-sS", "-K", "-"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok()?;
-    let config = format!(
-        "user = \"{}:{}\"\nheader = \"Depth: 0\"\nrequest = \"PROPFIND\"\nmax-time = 8\nurl = \"{}\"\n",
-        curl_escape(username),
-        curl_escape(password),
-        curl_escape(url),
-    );
-    child.stdin.take()?.write_all(config.as_bytes()).ok()?;
-    let output = child.wait_with_output().ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
-fn curl_escape(text: &str) -> String {
-    text.replace('\\', "\\\\").replace('"', "\\\"")
-}
-
-/// The numeric Nextcloud id from a WebDAV response body (`<oc:id>123</oc:id>`).
-fn parse_oc_id(body: &str) -> Option<String> {
-    for marker in ["<oc:id>", "<id>"] {
-        if let Some(start) = body.find(marker) {
-            let rest = &body[start + marker.len()..];
-            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-            if !digits.is_empty() {
-                return Some(digits);
-            }
-        }
-    }
-    None
 }
 
 fn percent_encode(text: &str) -> String {
@@ -304,8 +487,9 @@ pub fn start_link_job(s: &mut AppState, kind: CloudJobKind, path: PathBuf) {
         return;
     }
     let config = config_of(s);
+    let journal = s.cloud_sync.journal.clone();
     match rune::task::spawn_reply("cloud-link", s.wake.clone(), move || {
-        resolve_url(&config, &path)
+        resolve_url(&config, &path, journal.as_deref())
     }) {
         Ok(job) => {
             s.cloud_job = Some(job);
@@ -338,13 +522,54 @@ pub fn set_icon_color(s: &mut AppState, paths: &[PathBuf], color: Option<&str>) 
     }
 }
 
-/// Poll loop entry attached in `poll.rs`: observe the active pane's cloud
-/// listing, settle finished spins, keep frames coming while anything spins,
-/// and deliver a finished link job (open in browser / copy to clipboard).
+/// Poll loop entry attached in `poll.rs`: keep the journal snapshot fresh
+/// while a cloud folder is being viewed (reloading it in a worker when the
+/// desktop client's database changes), observe the active pane's cloud
+/// listing, settle finished watcher spins, keep frames coming while
+/// anything spins, and deliver a finished link job.
 pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
     let mut changed = false;
-
     let config = config_of(s);
+    let now = Instant::now();
+
+    let viewing_cloud = s.files_pane().is_some_and(|pane| {
+        pane.location()
+            .is_some_and(|folder| config.is_cloud_path(folder))
+    });
+    if viewing_cloud && s.cloud_journal_job.is_none() {
+        let due = s
+            .cloud_journal_attempt
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(3));
+        if due && let Some(db) = find_journal_db(&config.root) {
+            let signature = journal_signature(&db);
+            if signature != s.cloud_journal_sig {
+                let root = config.root.clone();
+                match rune::task::spawn_reply("cloud-journal", s.wake.clone(), move || {
+                    load_journal(&root)
+                }) {
+                    Ok(job) => {
+                        s.cloud_journal_job = Some(job);
+                        s.cloud_journal_pending = signature;
+                        s.cloud_journal_attempt = Some(now);
+                    }
+                    Err(_) => s.cloud_journal_attempt = Some(now),
+                }
+            }
+        }
+    }
+    if let Some(reply) = s
+        .cloud_journal_job
+        .as_mut()
+        .and_then(rune::task::Reply::take)
+    {
+        s.cloud_journal_job = None;
+        s.cloud_journal_sig = s.cloud_journal_pending.take();
+        if let Ok(Some(snapshot)) = reply {
+            s.cloud_sync.journal = Some(snapshot);
+            changed = true;
+        }
+    }
+
     if config.is_cloud_path(&config.root) {
         let observed = s.files_pane().and_then(|pane| {
             let folder = pane.location()?.to_path_buf();
@@ -357,10 +582,10 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
             Some((folder, entries))
         });
         if let Some((folder, entries)) = observed {
-            changed |= s.cloud_sync.observe(&folder, &entries, Instant::now());
+            changed |= s.cloud_sync.observe(&folder, &entries, now);
         }
     }
-    changed |= s.cloud_sync.promote(Instant::now());
+    changed |= s.cloud_sync.promote(now);
     if s.cloud_sync.any_syncing() {
         tx.animated();
         changed = true;
@@ -413,6 +638,27 @@ mod tests {
             .collect()
     }
 
+    fn entry_at(path: &str) -> FileEntry {
+        let mut entry = FileEntry {
+            id: 0,
+            path: PathBuf::from(path),
+            name: Default::default(),
+            kind: cajonera_core::EntryKind::File,
+            hidden: false,
+            readonly: false,
+            size: Some(1),
+            modified: None,
+            mime: None,
+            icon: String::new(),
+            meta: cajonera_core::MetaState::Ready,
+        };
+        entry.name = Path::new(path)
+            .file_name()
+            .map(|n| n.to_os_string())
+            .unwrap_or_default();
+        entry
+    }
+
     #[test]
     fn first_listing_baselines_and_new_items_spin_then_settle() {
         let now = Instant::now();
@@ -421,10 +667,6 @@ mod tests {
 
         // First listing: everything is already synced, nothing spins.
         assert!(!sync.observe(folder, &entries(&[r"C:\StateZero\Docs\a.txt"]), now));
-        assert_eq!(
-            sync.status(Path::new(r"C:\StateZero\Docs\a.txt")),
-            Some(CloudStatus::Synced)
-        );
 
         // A file added later spins.
         let later = now + Duration::from_secs(5);
@@ -433,43 +675,107 @@ mod tests {
             &entries(&[r"C:\StateZero\Docs\a.txt", r"C:\StateZero\Docs\b.txt"]),
             later,
         ));
-        assert!(sync.is_syncing(Path::new(r"C:\StateZero\Docs\b.txt")));
-        assert!(!sync.is_syncing(Path::new(r"C:\StateZero\Docs\a.txt")));
 
         // Still spinning just before the window, settled after it.
         assert!(!sync.promote(later + SYNC_SPIN - Duration::from_millis(50)));
         assert!(sync.promote(later + SYNC_SPIN + Duration::from_millis(50)));
+    }
+
+    #[test]
+    fn journal_decides_status_without_a_login() {
+        let config = CloudConfig {
+            root: PathBuf::from(r"C:\StateZero"),
+            ..CloudConfig::default()
+        };
+        let now = Instant::now();
+        let mut sync = CloudSync::default();
+        let mut journal = JournalSnapshot::default();
+        journal.files.insert(
+            "Docs/a.txt".to_owned(),
+            JournalFile {
+                numeric_id: Some("335533".to_owned()),
+                size: 1,
+                modtime: 0,
+            },
+        );
+        journal.uploading.insert("Docs/up.txt".to_owned());
+        journal.errors.insert("Docs/bad.txt".to_owned());
+        sync.journal = Some(Arc::new(journal));
+
+        // (record fingerprint matches here: size 1, no modtime to compare)
         assert_eq!(
-            sync.status(Path::new(r"C:\StateZero\Docs\b.txt")),
+            sync.status(&config, &entry_at(r"C:\StateZero\Docs\a.txt"), now),
             Some(CloudStatus::Synced)
+        );
+        assert!(matches!(
+            sync.status(&config, &entry_at(r"C:\StateZero\Docs\up.txt"), now),
+            Some(CloudStatus::Syncing(_))
+        ));
+        assert_eq!(
+            sync.status(&config, &entry_at(r"C:\StateZero\Docs\bad.txt"), now),
+            Some(CloudStatus::Error)
+        );
+        assert_eq!(
+            sync.status(&config, &entry_at(r"C:\StateZero\Docs\new.txt"), now),
+            Some(CloudStatus::NotSynced)
+        );
+        // A changed size against the journal row is still uploading locally.
+        let mut changed = entry_at(r"C:\StateZero\Docs\a.txt");
+        changed.size = Some(2);
+        assert!(matches!(
+            sync.status(&config, &changed, now),
+            Some(CloudStatus::Syncing(_))
+        ));
+        // Outside the cloud root: no badge at all.
+        assert_eq!(
+            sync.status(&config, &entry_at(r"C:\Elsewhere\a.txt"), now),
+            None
         );
     }
 
     #[test]
-    fn webdav_id_and_url_shapes() {
+    fn journal_file_ids_build_the_files_app_url() {
         assert_eq!(
-            parse_oc_id("<d:multistatus><oc:id>335533</oc:id></d:multistatus>"),
-            Some("335533".to_owned())
+            parse_numeric_id("00335533ocsku1zo88oh").as_deref(),
+            Some("335533")
         );
-        assert_eq!(parse_oc_id("no id here"), None);
+        assert_eq!(
+            parse_numeric_id("00003562ocsku1zo88oh").as_deref(),
+            Some("3562")
+        );
+        assert_eq!(parse_numeric_id("ocsku"), None);
 
         let config = CloudConfig {
             root: PathBuf::from(r"C:\StateZero"),
             ..CloudConfig::default()
         };
-        // No credentials: the folder-view fallback for the parent directory.
+        let mut journal = JournalSnapshot::default();
+        journal.files.insert(
+            "StateZero/Code/code logo white.png".to_owned(),
+            JournalFile {
+                numeric_id: parse_numeric_id("00335533ocsku1zo88oh"),
+                size: 15194,
+                modtime: 0,
+            },
+        );
         let url = resolve_url(
             &config,
-            Path::new(r"C:\StateZero\StateZero\Code\my logo.png"),
+            Path::new(r"C:\StateZero\StateZero\Code\code logo white.png"),
+            Some(&journal),
+        );
+        assert_eq!(
+            url,
+            "https://cloud.statezero.co/index.php/apps/files/files/335533?dir=/StateZero/Code&editing=false&openfile=true"
+        );
+        // Unknown to the journal: the folder-view fallback.
+        let url = resolve_url(
+            &config,
+            Path::new(r"C:\StateZero\StateZero\Code\other.png"),
+            Some(&journal),
         );
         assert_eq!(
             url,
             "https://cloud.statezero.co/index.php/apps/files/files?dir=/StateZero/Code"
-        );
-        let dir_url = resolve_url(&config, Path::new(r"C:\StateZero\StateZero\Code"));
-        assert_eq!(
-            dir_url,
-            "https://cloud.statezero.co/index.php/apps/files/files?dir=/StateZero"
         );
         assert_eq!(percent_encode("a b.png"), "a%20b.png");
     }

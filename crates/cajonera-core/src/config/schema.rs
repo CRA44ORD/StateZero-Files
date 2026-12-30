@@ -69,16 +69,7 @@ const KNOWN_KEYS: &[(&str, &[&str])] = &[
     ("navigation", &["terminal", "click_mode"]),
     ("operations", &["confirm_trash"]),
     ("keymap", &["override"]),
-    (
-        "cloud",
-        &[
-            "root",
-            "web_base",
-            "username",
-            "app_password",
-            "icon_colors",
-        ],
-    ),
+    ("cloud", &["root", "web_base", "icon_colors"]),
     ("favorites", &["paths"]),
     (
         "home",
@@ -646,12 +637,6 @@ fn take_cloud(section: Option<&Table>, issues: &mut Vec<Issue>) -> CloudConfig {
         .filter(|s| !s.is_empty())
     {
         cloud.web_base = web_base;
-    }
-    if let Some(username) = take_string(section, "username", "cloud.username", issues) {
-        cloud.username = username.trim().to_owned();
-    }
-    if let Some(password) = take_string(section, "app_password", "cloud.app_password", issues) {
-        cloud.app_password = password;
     }
     match section.and_then(|table| table.get("icon_colors")) {
         None => {}

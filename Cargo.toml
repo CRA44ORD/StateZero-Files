@@ -97,6 +97,8 @@ xattr = "1"
 rustix = { version = "1", features = ["fs"] }
 zbus = "6"
 open = "5"
+# Reads the StateZero Cloud desktop client's sync journal (SQLite, WAL).
+rusqlite = { version = "0.32", default-features = false, features = ["bundled"] }
 dunce = "1"
 
 # dev-dependencies

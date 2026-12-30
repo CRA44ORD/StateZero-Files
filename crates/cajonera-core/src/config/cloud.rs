@@ -1,17 +1,13 @@
 //! `[cloud]` StateZero Cloud settings.
 //!
 //! The folder at [`CloudConfig::root`] (default `C:\StateZero` on Windows) is
-//! the local folder a StateZero Cloud (Nextcloud) desktop client keeps in
-//! sync. StateZero Files only *presents* that state: items under the root get
-//! outlined sync-status icons, and the context menu gains cloud actions that
-//! resolve the matching web URL on the Nextcloud server
-//! ([`CloudConfig::web_base`]). The default host is the StateZero-branded
-//! Nextcloud at `cloud.statezero.co`; everything is configurable.
-//!
-//! `username`/`app_password` are an optional Nextcloud app password used to
-//! ask the server (WebDAV) for a file's numeric id, which its file-list URL
-//! needs. They live in `config.toml` like every other setting; the password
-//! is stored as plain text, exactly as the user wrote it there.
+//! the local folder a running StateZero Cloud (Nextcloud) desktop client
+//! keeps in sync. StateZero Files needs no account of its own: like Explorer,
+//! it reads the desktop client's local sync journal in that folder
+//! (`.sync_*.db`, whose `metadata` table carries each file's state and
+//! server file id) to show sync-status icons and to build web links
+//! ([`CloudConfig::web_base`], default the StateZero-branded Nextcloud at
+//! `cloud.statezero.co`).
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
@@ -40,10 +36,6 @@ pub struct CloudConfig {
     pub root: PathBuf,
     /// Nextcloud base URL, without a trailing slash.
     pub web_base: String,
-    /// Nextcloud user name for the optional WebDAV id lookup.
-    pub username: String,
-    /// Nextcloud app password for the lookup (empty disables it).
-    pub app_password: String,
     /// Manual sync-icon colors per cloud path (display string -> `#RRGGBB`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub icon_colors: BTreeMap<String, String>,
@@ -54,8 +46,6 @@ impl Default for CloudConfig {
         Self {
             root: default_root(),
             web_base: DEFAULT_WEB_BASE.to_owned(),
-            username: String::new(),
-            app_password: String::new(),
             icon_colors: BTreeMap::new(),
         }
     }
@@ -129,7 +119,6 @@ mod tests {
         if cfg!(windows) {
             assert_eq!(config.root, PathBuf::from(r"C:\StateZero"));
         }
-        assert!(config.username.is_empty() && config.app_password.is_empty());
         assert!(config.icon_colors.is_empty());
     }
 

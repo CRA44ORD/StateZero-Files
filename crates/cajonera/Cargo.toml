@@ -44,6 +44,9 @@ rune-kit = { git = "https://github.com/anomalyco/rune", rev = "36b98c2d02782d209
 rust-i18n.workspace = true
 sys-locale.workspace = true
 
+# StateZero Cloud desktop sync-journal reader
+rusqlite.workspace = true
+
 # state / persistence
 fastrand.workspace = true
 parking_lot.workspace = true

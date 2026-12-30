@@ -24,8 +24,6 @@
   "settings.cloud": "StateZero Cloud",
   "settings.cloud.root": "Cloud folder",
   "settings.cloud.web_base": "Cloud web address",
-  "settings.cloud.username": "Cloud user name",
-  "settings.cloud.app_password": "Cloud app password",
   "app.new_window": "新增視窗",
   "app.quit": "結束",
   "app.settings": "設定",

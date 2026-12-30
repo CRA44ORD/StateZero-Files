@@ -438,6 +438,12 @@ pub struct AppState {
     pub cloud_sync: crate::views::shell::cloud::CloudSync,
     pub cloud_job: Option<rune::task::Reply<String>>,
     pub cloud_job_kind: crate::views::shell::cloud::CloudJobKind,
+    pub cloud_journal_job: Option<
+        rune::task::Reply<Option<std::sync::Arc<crate::views::shell::cloud::JournalSnapshot>>>,
+    >,
+    pub cloud_journal_sig: Option<crate::views::shell::cloud::JournalSig>,
+    pub cloud_journal_pending: Option<crate::views::shell::cloud::JournalSig>,
+    pub cloud_journal_attempt: Option<std::time::Instant>,
     /// Custom folder icons decoded off the UI thread.
     pub folder_icons: crate::views::shell::icon_overrides::FolderIcons,
     pub folder_icon_job:
@@ -597,8 +603,6 @@ pub struct AppState {
     /// Draft StateZero Cloud fields in the Settings window.
     pub cloud_root_edit: rune::TextEdit,
     pub cloud_web_edit: rune::TextEdit,
-    pub cloud_user_edit: rune::TextEdit,
-    pub cloud_pass_edit: rune::TextEdit,
     /// Active keyboard shortcuts resolved from `config.toml` + defaults.
     pub keymap: cajonera_core::config::ResolvedKeymap,
     /// Search/filter query in the Shortcuts view.

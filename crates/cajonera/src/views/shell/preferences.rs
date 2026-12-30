@@ -363,8 +363,6 @@ fn open_at(s: &mut AppState, settings: bool, initial_tab: SettingsTab) {
         s.terminal_edit = rune::TextEdit::new(terminal.to_owned());
         s.cloud_root_edit = rune::TextEdit::new(config.cloud.root.display().to_string());
         s.cloud_web_edit = rune::TextEdit::new(config.cloud.web_base.clone());
-        s.cloud_user_edit = rune::TextEdit::new(config.cloud.username.clone());
-        s.cloud_pass_edit = rune::TextEdit::new(config.cloud.app_password.clone());
         s.terminal_detect_job = None;
         Panel::Settings {
             config: Box::new(config),
@@ -659,8 +657,6 @@ fn sync_cloud_draft(s: &mut AppState) {
     if let Some(Panel::Settings { config: d, .. }) = &mut s.shell.overlays.preferences {
         d.cloud.root = root;
         d.cloud.web_base = web_base;
-        d.cloud.username = s.cloud_user_edit.text.trim().to_owned();
-        d.cloud.app_password = s.cloud_pass_edit.text.clone();
     }
 }
 
@@ -767,9 +763,9 @@ fn cloud_text_row(
     look.row(label, field)
 }
 
-/// The StateZero Cloud group: the synced folder, the web host labels are
-/// resolved against, and the optional Nextcloud app password used to look
-/// up file ids for browser links.
+/// The StateZero Cloud group: the synced folder and the web host its links
+/// are resolved against. Sync state and file ids come from the desktop
+/// client's own journal in that folder — no account is needed here.
 fn cloud_group(s: &AppState, look: rune_settings::Look, p: &theme::Palette) -> El {
     look.group(&t("settings.cloud"))
         .key("preferences/files/cloud")
@@ -792,26 +788,6 @@ fn cloud_group(s: &AppState, look: rune_settings::Look, p: &theme::Palette) -> E
             "settings.cloud.web_base",
             |s| &s.cloud_web_edit,
             |s| &mut s.cloud_web_edit,
-        ))
-        .child(rune_settings::divider(look.border))
-        .child(cloud_text_row(
-            s,
-            look,
-            p,
-            &t("settings.cloud.username"),
-            "settings.cloud.username",
-            |s| &s.cloud_user_edit,
-            |s| &mut s.cloud_user_edit,
-        ))
-        .child(rune_settings::divider(look.border))
-        .child(cloud_text_row(
-            s,
-            look,
-            p,
-            &t("settings.cloud.app_password"),
-            "settings.cloud.app_password",
-            |s| &s.cloud_pass_edit,
-            |s| &mut s.cloud_pass_edit,
         ))
 }
 
